@@ -2,7 +2,7 @@ import process from "node:process";
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
 import { PrismaD1 } from "@prisma/adapter-d1";
-import { type D1RequestScope, getD1Database, getD1RequestScope } from "./d1";
+import { type D1RequestScope, getD1RequestScope } from "./d1";
 import { bookingIdempotencyKeyExtension } from "./extensions/booking-idempotency-key";
 import { disallowUndefinedDeleteUpdateManyExtension } from "./extensions/disallow-undefined-delete-update-many";
 import { excludeLockedUsersExtension } from "./extensions/exclude-locked-users";
@@ -40,30 +40,43 @@ export const customPrisma = (options?: Prisma.PrismaClientOptions) => {
   // on I/O that has already finished, so it is cached per request, not per binding.
   const clients = new WeakMap<D1RequestScope, PrismaClient>();
   const finalOptions = { ...prismaOptions, ...options };
-  // The public instance must be import-safe before a request supplies DB.
-  const target = new PrismaClient({
-    ...finalOptions,
-    adapter: {
-      provider: "sqlite",
-      adapterName: "@prisma/adapter-d1",
-      connect: () => new PrismaD1(getD1Database()).connect(),
-    },
-  });
+  const getRequestClient = () => {
+    const request = getD1RequestScope();
+    let client = clients.get(request);
+    if (!client) {
+      client = new PrismaClient({ ...finalOptions, adapter: new PrismaD1(request.database) })
+        .$extends(excludeLockedUsersExtension())
+        .$extends(excludePendingPaymentsExtension())
+        .$extends(bookingIdempotencyKeyExtension())
+        .$extends(disallowUndefinedDeleteUpdateManyExtension()) as unknown as PrismaClient;
+      clients.set(request, client);
+    }
+    return client;
+  };
+  // Avoid allocating a PrismaClient at module evaluation time during Worker startup,
+  // while keeping module imports safe before a request supplies DB.
+  const target = {} as PrismaClient;
   return new Proxy(target, {
     get(_target, property) {
       if (property === "then") return undefined;
-      const request = getD1RequestScope();
-      let client = clients.get(request);
-      if (!client) {
-        client = new PrismaClient({ ...finalOptions, adapter: new PrismaD1(request.database) })
-          .$extends(excludeLockedUsersExtension())
-          .$extends(excludePendingPaymentsExtension())
-          .$extends(bookingIdempotencyKeyExtension())
-          .$extends(disallowUndefinedDeleteUpdateManyExtension()) as unknown as PrismaClient;
-        clients.set(request, client);
-      }
+      const client = getRequestClient();
       const value = Reflect.get(client, property, client);
       return typeof value === "function" ? value.bind(client) : value;
+    },
+    has(_target, property) {
+      if (property === "then") return false;
+      return Reflect.has(getRequestClient(), property);
+    },
+    ownKeys(_target) {
+      return Reflect.ownKeys(getRequestClient());
+    },
+    getOwnPropertyDescriptor(_target, property) {
+      if (property === "then") return undefined;
+      const descriptor = Reflect.getOwnPropertyDescriptor(getRequestClient(), property);
+      if (!descriptor) return undefined;
+      // Extended Prisma clients mark internal keys (e.g. _extensions, $on) non-configurable,
+      // which Proxy invariants reject when absent from the empty target.
+      return { ...descriptor, configurable: true };
     },
   });
 };

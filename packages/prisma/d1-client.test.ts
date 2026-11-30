@@ -2,7 +2,7 @@ import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Prisma } from "./client";
 import { withD1Database } from "./d1";
 import { BookingStatus } from "./enums";
@@ -66,7 +66,99 @@ describe("request-bound Prisma D1 client", () => {
     expect(() => customPrisma({ datasources: { db: { url: "file:other.db" } } })).toThrow(
       "request D1 binding"
     );
+    expect(() => Reflect.has(prisma, "user")).toThrow("D1 request binding is required");
+    expect(() => Object.keys(prisma)).toThrow("D1 request binding is required");
+    expect(() => Object.getOwnPropertyDescriptor(prisma, "user")).toThrow("D1 request binding is required");
   });
+
+  it("defers PrismaClient allocation until a non-thenable property is accessed inside a request scope", async () => {
+    let instantiations = 0;
+    vi.resetModules();
+    vi.doMock("./generated/prisma/client", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./generated/prisma/client")>();
+      return {
+        ...actual,
+        PrismaClient: new Proxy(actual.PrismaClient, {
+          construct(target, args, newTarget) {
+            instantiations += 1;
+            return Reflect.construct(target, args, newTarget);
+          },
+        }),
+      };
+    });
+
+    try {
+      const freshModule = await import("./index");
+      expect(instantiations).toBe(0);
+
+      const scopedClient = freshModule.customPrisma({ errorFormat: "minimal" });
+      expect(instantiations).toBe(0);
+
+      expect(Reflect.get(scopedClient, "then")).toBeUndefined();
+      expect("then" in scopedClient).toBe(false);
+      expect(Object.getOwnPropertyDescriptor(scopedClient, "then")).toBeUndefined();
+      expect(Object.getPrototypeOf(scopedClient)).toBe(Object.prototype);
+      const resolvedOutside = await Promise.resolve(scopedClient);
+      expect(resolvedOutside === scopedClient).toBe(true);
+      expect(instantiations).toBe(0);
+
+      await request(async () => {
+        const resolvedInside = await Promise.resolve(scopedClient);
+        expect(resolvedInside === scopedClient).toBe(true);
+        expect(instantiations).toBe(0);
+
+        const firstEmail = (await scopedClient.user.findUniqueOrThrow({ where: { id: 1 } })).email;
+        expect(firstEmail).toBe("owner-0@example.com");
+        expect(instantiations).toBe(1);
+
+        // Repeated accesses and nested same-DB bindings within the same request scope reuse one client.
+        expect(await scopedClient.user.count()).toBeGreaterThanOrEqual(1);
+        await request(async () => {
+          expect((await scopedClient.user.findUniqueOrThrow({ where: { id: 1 } })).email).toBe(
+            "owner-0@example.com"
+          );
+        }, 0);
+        expect(instantiations).toBe(1);
+      }, 0);
+
+      // A separate request scope for the same D1 binding allocates its own request-bound client lazily.
+      await request(async () => {
+        expect(instantiations).toBe(1);
+        expect((await scopedClient.user.findUniqueOrThrow({ where: { id: 1 } })).email).toBe(
+          "owner-0@example.com"
+        );
+        expect(instantiations).toBe(2);
+      }, 0);
+
+      // Another D1 binding in its own request scope is likewise isolated and lazy.
+      await request(async () => {
+        expect(instantiations).toBe(2);
+        expect((await scopedClient.user.findUniqueOrThrow({ where: { id: 1 } })).email).toBe(
+          "owner-1@example.com"
+        );
+        expect(instantiations).toBe(3);
+      }, 1);
+    } finally {
+      vi.doUnmock("./generated/prisma/client");
+      vi.resetModules();
+    }
+  });
+
+  it("supports Proxy reflection traps against the active request client without invariant errors", () =>
+    request(() => {
+      expect("user" in prisma).toBe(true);
+      expect("$queryRaw" in prisma).toBe(true);
+      expect("then" in prisma).toBe(false);
+      expect("nonExistentDelegate" in prisma).toBe(false);
+      expect(Object.keys(prisma)).toContain("$connect");
+      expect(Reflect.ownKeys(prisma)).toContain("user");
+      expect(Object.getOwnPropertyDescriptor(prisma, "user")).toMatchObject({
+        configurable: true,
+        enumerable: true,
+      });
+      expect(() => Object.getOwnPropertyDescriptors(prisma)).not.toThrow();
+      expect(Object.prototype.toString.call(prisma)).toBe("[object PrismaClient]");
+    }));
 
   it("isolates overlapping request bindings across awaits for named, default, custom and read-only clients", async () => {
     const custom = customPrisma({ errorFormat: "minimal", omit: { user: { bio: true } } });
