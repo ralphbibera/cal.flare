@@ -47,6 +47,8 @@ describe("findUserIdByInsensitiveField", () => {
         [3, "a_b@example.invalid", "CAL", null],
         [4, "axb@example.invalid", "SAML", "provider-id"],
         [5, "kelvinK@example.invalid", "CAL", null],
+        [6, "cxd@example.invalid", "CAL", null],
+        [7, "c_d@example.invalid", "CAL", null],
       ].map(([id, email, identityProvider, identityProviderId]) =>
         db
           .prepare(
@@ -78,6 +80,7 @@ describe("findUserIdByInsensitiveField", () => {
   it("keeps PostgreSQL's treatment of underscore as a wildcard, returning the lowest id", async () => {
     await expect(lookup({ field: "email", value: "axb@example.invalid" })).resolves.toBe(4);
     await expect(lookup({ field: "email", value: "a_b@example.invalid" })).resolves.toBe(3);
+    await expect(lookup({ field: "email", value: "c_d@example.invalid" })).resolves.toBe(6);
   });
 
   it("stays within the identity provider scope", async () => {
