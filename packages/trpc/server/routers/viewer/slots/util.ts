@@ -35,7 +35,6 @@ type QualifiedHostsService = {
 import { isEventTypeLoggingEnabled } from "@calcom/features/bookings/lib/isEventTypeLoggingEnabled";
 import type { BookingRepository } from "@calcom/features/bookings/repositories/BookingRepository";
 import type { BusyTimesService } from "@calcom/features/busyTimes/services/getBusyTimes";
-import type { getBusyTimesService } from "@calcom/features/di/containers/BusyTimes";
 import { getDefaultEvent } from "@calcom/features/eventtypes/lib/defaultEvents";
 import type { EventTypeRepository } from "@calcom/features/eventtypes/repositories/eventTypeRepository";
 import type { PrismaOOORepository } from "@calcom/features/ooo/repositories/PrismaOOORepository";
@@ -66,6 +65,7 @@ import {
 import logger from "@calcom/lib/logger";
 import { safeStringify } from "@calcom/lib/safeStringify";
 import { withReporting } from "@calcom/lib/sentryWrapper";
+import { getWaitUntil } from "@calcom/lib/waitUntil";
 import { PeriodType } from "@calcom/prisma/enums";
 import type { CalendarFetchMode, EventBusyDate, EventBusyDetails } from "@calcom/types/Calendar";
 import type { CredentialForCalendarService } from "@calcom/types/Credential";
@@ -105,6 +105,14 @@ function withSlotsCache(
   redisClient: IRedisService,
   func: (args: GetScheduleOptions) => Promise<IGetAvailableSlots>
 ) {
+  async function setSlotsCache(cacheKey: string, result: IGetAvailableSlots, ttl: number): Promise<void> {
+    try {
+      await redisClient.set(cacheKey, result, { ttl });
+    } catch (err: unknown) {
+      log.error("Failed to cache available slots", { cacheKey, err });
+    }
+  }
+
   return async (args: GetScheduleOptions): Promise<IGetAvailableSlots> => {
     const cacheKey = `${JSON.stringify(args.input)}`;
     let success = false;
@@ -132,9 +140,9 @@ function withSlotsCache(
     }
     const result = await func(args);
     const ttl = parseInt(process.env.SLOTS_CACHE_TTL ?? "", 10) || DEFAULT_SLOTS_CACHE_TTL;
-    // we do not wait for the cache to complete setting; we fire and forget, and hope it'll finish.
-    // this is to already start responding to the client.
-    redisClient.set(cacheKey, result, { ttl });
+    // Register with waitUntil so workerd does not cancel the Upstash write after streaming the response.
+    const cacheWrite = setSlotsCache(cacheKey, result, ttl);
+    getWaitUntil()?.(cacheWrite);
     log.info("[CACHE MISS] Available slots", { cacheKey, ttl });
     return result;
   };
@@ -163,14 +171,23 @@ export class AvailableSlotsService {
 
     const slotsSelectedByOtherUsers = unexpiredSelectedSlots.filter((slot) => slot.uid !== bookerClientUid);
 
-    await _cleanupExpiredSlots({ eventTypeId });
+    const cleanupTask = _cleanupExpiredSlots({ eventTypeId });
+    const waitUntil = getWaitUntil();
+    if (waitUntil) {
+      // findManyUnexpiredSlots already excludes expired rows, so keep D1 DELETE locks off the hot read path on Workers.
+      waitUntil(cleanupTask);
+    } else {
+      await cleanupTask;
+    }
 
-    const reservedSlots = slotsSelectedByOtherUsers;
-
-    return reservedSlots;
+    return slotsSelectedByOtherUsers;
 
     async function _cleanupExpiredSlots({ eventTypeId }: { eventTypeId: number }) {
-      await slotsRepo.deleteManyExpiredSlots({ eventTypeId, currentTimeInUtc });
+      try {
+        await slotsRepo.deleteManyExpiredSlots({ eventTypeId, currentTimeInUtc });
+      } catch (err: unknown) {
+        log.error("Failed to clean up expired selected slots", { eventTypeId, err });
+      }
     }
   }
 
@@ -569,7 +586,10 @@ export class AvailableSlotsService {
 
             const selectedDuration = (duration || eventType.length) ?? 0;
 
-            const { title: durationTitle, source: durationSource } = LimitSources.eventDurationLimit({ limit, unit });
+            const { title: durationTitle, source: durationSource } = LimitSources.eventDurationLimit({
+              limit,
+              unit,
+            });
 
             if (selectedDuration > limit) {
               limitManager.addBusyTime({
@@ -751,23 +771,6 @@ export class AvailableSlotsService {
         ? parseDurationLimit(eventType?.durationLimits)
         : null;
 
-    let busyTimesFromLimitsBookingsAllUsers: Awaited<
-      ReturnType<typeof getBusyTimesService.prototype.getBusyTimesForLimitChecks>
-    > = [];
-
-    if (eventType && (bookingLimits || durationLimits)) {
-      busyTimesFromLimitsBookingsAllUsers =
-        await this.dependencies.busyTimesService.getBusyTimesForLimitChecks({
-          userIds: allUserIds,
-          eventTypeId: eventType.id,
-          startDate: startTime.format(),
-          endDate: endTime.format(),
-          rescheduleUid: input.rescheduleUid,
-          bookingLimits,
-          durationLimits,
-        });
-    }
-
     let busyTimesFromLimitsMap: Map<number, EventBusyDetails[]> | undefined;
     if (eventType && (bookingLimits || durationLimits)) {
       const usersForLimits = usersWithCredentials.map((user) => ({ id: user.id, email: user.email }));
@@ -822,7 +825,6 @@ export class AvailableSlotsService {
         eventType,
         currentSeats,
         rescheduleUid: input.rescheduleUid,
-        busyTimesFromLimitsBookings: busyTimesFromLimitsBookingsAllUsers,
         busyTimesFromLimits: busyTimesFromLimitsMap,
         eventTypeForLimits: eventType && (bookingLimits || durationLimits) ? eventType : null,
       },

@@ -114,4 +114,26 @@ describe("Worker email delivery", () => {
       message: "EMAIL binding is required for email delivery",
     });
   });
+
+  it("exposes ctx.waitUntil through getWaitUntil inside request handlers", async () => {
+    const { getWaitUntil } = await import("@calcom/lib/waitUntil");
+    const deferred = Promise.withResolvers<void>();
+    fetchHandler.mockImplementation(async () => {
+      getWaitUntil()?.(deferred.promise);
+      return new Response("OK");
+    });
+    const { default: worker } = await import("./index");
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const response = await worker.fetch(
+      new Request("https://cal.example/api/trpc/slots/getSchedule"),
+      {} as unknown as Parameters<typeof worker.fetch>[1],
+      { waitUntil } as unknown as Parameters<typeof worker.fetch>[2]
+    );
+
+    expect(await response.text()).toBe("OK");
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledWith(deferred.promise);
+    deferred.resolve();
+    await waitUntil.mock.calls[0][0];
+  });
 });
