@@ -28,6 +28,7 @@ export async function projectCalServerSession({
       role: true,
       avatarUrl: true,
       locale: true,
+      bufferTime: true,
     },
   });
   if (!userFromDb) return null;

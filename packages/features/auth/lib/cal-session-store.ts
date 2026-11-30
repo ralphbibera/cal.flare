@@ -5,21 +5,43 @@ import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import type { CalClaims, CalProfileContext } from "./cal-session";
 import { calClaimsSchema, profileContextSchema, sessionExpiresAt } from "./cal-session";
+import { getAuthRequestSessionCache, invalidateAuthRequestSessionCache } from "./request-context";
 
 type SessionContext = Parameters<typeof setSessionCookie>[0];
 const authIdentitySchema = z.object({ calUserId: z.number().int().positive() });
 
+async function readFromDatabase(ctx: SessionContext) {
+  const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
+  if (!token) return null;
+  const stored = await ctx.context.internalAdapter.findSession(token);
+  if (!stored || stored.session.expiresAt.getTime() <= Date.now()) return null;
+  const identity = authIdentitySchema.parse(stored.user);
+  const claims = calClaimsSchema.parse(stored.session.calClaims);
+  const profile = profileContextSchema.parse(stored.session.profileContext);
+  if (identity.calUserId !== claims.id) return null;
+  return { ...stored, claims, profile };
+}
+
+export type StoredCalSession = NonNullable<Awaited<ReturnType<typeof readFromDatabase>>>;
+
 export function createCalSessionStore({ DB }: D1Environment) {
-  async function read(ctx: SessionContext) {
-    const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
-    if (!token) return null;
-    const stored = await ctx.context.internalAdapter.findSession(token);
-    if (!stored || stored.session.expiresAt.getTime() <= Date.now()) return null;
-    const identity = authIdentitySchema.parse(stored.user);
-    const claims = calClaimsSchema.parse(stored.session.calClaims);
-    const profile = profileContextSchema.parse(stored.session.profileContext);
-    if (identity.calUserId !== claims.id) return null;
-    return { ...stored, claims, profile };
+  async function read(ctx: SessionContext): Promise<StoredCalSession | null> {
+    const cookieName = ctx.context.authCookies.sessionToken.name;
+    const rawCookie = ctx.getCookie(cookieName);
+    if (!rawCookie) return null;
+    const cacheKey = `${cookieName}=${rawCookie}`;
+    const cache = getAuthRequestSessionCache();
+    const cached = cache?.storedByCookie.get(cacheKey);
+    if (cached) {
+      const resolved = await cached;
+      return resolved && resolved.session.expiresAt.getTime() > Date.now() ? resolved : null;
+    }
+    const pending = readFromDatabase(ctx).catch((error) => {
+      cache?.storedByCookie.delete(cacheKey);
+      throw error;
+    });
+    cache?.storedByCookie.set(cacheKey, pending);
+    return pending;
   }
 
   return {
@@ -87,6 +109,7 @@ export function createCalSessionStore({ DB }: D1Environment) {
       );
       if (!session) throw new ErrorWithCode(ErrorCode.InternalServerError, "Unable to create Cal session");
       await setSessionCookie(ctx, { session, user });
+      invalidateAuthRequestSessionCache();
     },
     async renew(
       ctx: SessionContext,
@@ -96,8 +119,11 @@ export function createCalSessionStore({ DB }: D1Environment) {
         sessionTimeout?: number;
       }
     ) {
-      const current = await read(ctx);
-      if (!current || current.claims.id !== input.claims.id) return null;
+      const current = await readFromDatabase(ctx);
+      if (!current || current.claims.id !== input.claims.id) {
+        invalidateAuthRequestSessionCache();
+        return null;
+      }
       const now = new Date();
       // Renewal cannot resurrect a concurrently revoked or expired session.
       const updated = await DB.prepare(`
@@ -115,8 +141,9 @@ export function createCalSessionStore({ DB }: D1Environment) {
           now.toISOString()
         )
         .first<{ id: string }>();
+      invalidateAuthRequestSessionCache();
       if (!updated) return null;
-      const renewed = await read(ctx);
+      const renewed = await readFromDatabase(ctx);
       if (!renewed) return null;
       await setSessionCookie(ctx, renewed);
       return renewed;
@@ -125,6 +152,7 @@ export function createCalSessionStore({ DB }: D1Environment) {
       const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
       if (token) await ctx.context.internalAdapter.deleteSession(token);
       deleteSessionCookie(ctx);
+      invalidateAuthRequestSessionCache();
     },
   };
 }

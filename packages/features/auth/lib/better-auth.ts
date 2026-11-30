@@ -1,6 +1,7 @@
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
 import type { D1Environment } from "@calcom/prisma/d1";
+import type { BetterAuthOptions } from "better-auth";
 import { betterAuth } from "better-auth";
 import { sessionCookieSettings } from "./session-cookie";
 
@@ -11,8 +12,7 @@ type AuthRequestConfig = D1Environment & {
   webappURL?: string;
 };
 
-// Compose inside the owned request boundary. Credential sign-in is added by the Cal plugin.
-export function createBetterAuth({
+export function betterAuthOptions({
   DB,
   baseURL,
   NEXTAUTH_SECRET,
@@ -22,7 +22,7 @@ export function createBetterAuth({
   if (!NEXTAUTH_SECRET?.trim()) {
     throw new ErrorWithCode(ErrorCode.InternalServerError, "NEXTAUTH_SECRET is required for auth");
   }
-  return betterAuth({
+  return {
     database: DB,
     baseURL,
     basePath: "/api/auth",
@@ -71,5 +71,10 @@ export function createBetterAuth({
       disableOriginCheck: false,
       disableCSRFCheck: false,
     },
-  });
+  } satisfies BetterAuthOptions;
+}
+
+// Compose inside the owned request boundary. Credential sign-in is added by the Cal plugin.
+export function createBetterAuth(config: AuthRequestConfig) {
+  return betterAuth(betterAuthOptions(config));
 }

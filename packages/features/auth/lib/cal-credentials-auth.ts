@@ -7,7 +7,7 @@ import type { setSessionCookie } from "better-auth/cookies";
 import { deleteSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import { authorizeCredentials, authorizeCredentialsForRequest } from "./authorizeCredentials";
-import { createBetterAuth } from "./better-auth";
+import { betterAuthOptions } from "./better-auth";
 import { createCalMagicLink } from "./cal-magic-link";
 import type { OAuthProvidersConfig } from "./cal-oauth";
 import {
@@ -28,8 +28,9 @@ import { createCalSessionStore } from "./cal-session-store";
 import { ErrorCode } from "./ErrorCode";
 import type { OAuthSignInPort } from "./OAuthSignIn.types";
 import type { CredentialPolicy } from "./request-context";
+import { getAuthRequestSessionCache, invalidateAuthRequestSessionCache } from "./request-context";
 
-type AuthConfig = Parameters<typeof createBetterAuth>[0] & {
+type AuthConfig = Parameters<typeof betterAuthOptions>[0] & {
   webappURL: string;
   credentialPolicy?: CredentialPolicy;
   oauth?: OAuthProvidersConfig;
@@ -67,7 +68,7 @@ function noStore(ctx: EndpointContext) {
 }
 
 export function createCalCredentialsAuth(config: AuthConfig) {
-  const core = createBetterAuth(config);
+  const coreOptions = betterAuthOptions(config);
   const sessions = createCalSessionStore(config);
   const origin = new URL(config.baseURL).origin;
 
@@ -91,17 +92,24 @@ export function createCalCredentialsAuth(config: AuthConfig) {
   // Shared by the provider registration and the endpoint that advertises them to the booking overlay.
   const oauthProviders = oauthSignIn ? (config.oauth ?? readOAuthProvidersConfig()) : undefined;
   const auth = betterAuth({
-    ...core.options,
+    ...coreOptions,
     ...(oauthSignIn &&
       oauthProviders && {
         socialProviders: socialProviderOptions(oauthProviders, config.baseURL),
         disabledPaths: [
           // The core disables social sign-in; only Cal's callbacks below may complete it.
-          ...(core.options.disabledPaths ?? []).filter((path) => path !== "/sign-in/social"),
+          ...(coreOptions.disabledPaths ?? []).filter((path) => path !== "/sign-in/social"),
           // Its session carries no Cal claims; /callback/google and /callback/azure-ad are Cal endpoints.
           "/callback/microsoft",
         ],
       }),
+    databaseHooks: {
+      session: {
+        create: { after: async () => invalidateAuthRequestSessionCache() },
+        update: { after: async () => invalidateAuthRequestSessionCache() },
+        delete: { after: async () => invalidateAuthRequestSessionCache() },
+      },
+    },
     // Cal's authorizer owns throttling and its position in the credential guard order.
     rateLimit: { enabled: false },
     plugins: [
@@ -209,9 +217,23 @@ export function createCalCredentialsAuth(config: AuthConfig) {
             { method: "GET", requireHeaders: true },
             async (ctx) => {
               const stored = await sessions.read(ctx);
-              return stored
-                ? projectCalServerSession({ ...stored, expiresAt: stored.session.expiresAt })
-                : null;
+              if (!stored) return null;
+              const cache = getAuthRequestSessionCache();
+              const token = stored.session.token;
+              const cached = cache?.serverSessionByToken.get(token);
+              if (cached) {
+                const resolved = await cached;
+                return resolved && Date.parse(resolved.expires) > Date.now() ? resolved : null;
+              }
+              const pending = projectCalServerSession({
+                ...stored,
+                expiresAt: stored.session.expiresAt,
+              }).catch((error) => {
+                cache?.serverSessionByToken.delete(token);
+                throw error;
+              });
+              cache?.serverSessionByToken.set(token, pending);
+              return pending;
             }
           ),
           calSessionClaims: createAuthEndpoint.serverOnly(

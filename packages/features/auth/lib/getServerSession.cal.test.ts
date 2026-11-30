@@ -1,12 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import prisma from "@calcom/prisma";
 import { hash } from "bcryptjs";
 import { Miniflare } from "miniflare";
 import type { NextApiRequest } from "next";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrateD1 } from "../../../prisma/migrate-d1.mjs";
+import { getCalServerSession, getCalSessionLocale } from "./cal-session-cookie";
 import { getLocale } from "./getLocale";
 import { getServerSession } from "./getServerSession";
 import { createCalRequestAuth } from "./request-auth";
@@ -112,6 +112,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -134,13 +135,13 @@ function request(cookie?: string): NextApiRequest {
   } as unknown as NextApiRequest;
 }
 
-async function calCookie() {
+async function calCookie(targetEmail = email) {
   const auth = createCalRequestAuth(config());
   const response = await auth.handler(
     new Request(`${origin}/api/auth/sign-in/cal-credentials`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email: targetEmail, password }),
     })
   );
   expect(response.status).toBe(200);
@@ -193,5 +194,133 @@ describe("Better Auth session readers on migrated D1", () => {
   it("reads the session locale", async () => {
     const cookie = await calCookie();
     await expect(read(() => getLocale(request(cookie)))).resolves.toBe(locale);
+  });
+
+  async function seedPersonalUser(id: number, userEmail: string, userLocale: string) {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, uuid, email, username, name, emailVerified, locale, timeZone, completedOnboarding, role)
+         VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z', ?, 'UTC', 1, 'USER')`
+        )
+        .bind(id, `user-${id}`, userEmail, `user${id}`, `User ${id}`, userLocale),
+      db.prepare('INSERT INTO "UserPassword" (userId, hash) VALUES (?, ?)').bind(id, passwordHash),
+    ]);
+  }
+
+  it("reuses request auth and D1 session reads across repeated locale and session lookups in one request", async () => {
+    const cookie = await calCookie();
+    const statements: string[] = [];
+    const trackedDb: typeof db = {
+      prepare: (query: string) => {
+        statements.push(query);
+        return db.prepare(query);
+      },
+      batch: (queries) => db.batch(queries),
+      exec: (query) => db.exec(query),
+      dump: () => db.dump(),
+      withSession: (constraintOrBookmark) => db.withSession(constraintOrBookmark),
+    };
+    const requestConfig: AuthRequestConfiguration = { ...config(), DB: trackedDb };
+
+    expect(createCalRequestAuth(requestConfig)).toBe(createCalRequestAuth(requestConfig));
+    expect(createCalRequestAuth(config())).not.toBe(createCalRequestAuth(requestConfig));
+
+    await withAuthRequestEnvironment(requestConfig, async () => {
+      await expect(getCalSessionLocale(request(cookie))).resolves.toBe(locale);
+      const firstSession = await getCalServerSession(request(cookie));
+      expect(firstSession).toMatchObject({ user: { id: 123, email }, upId });
+      await expect(getLocale(request(cookie))).resolves.toBe(locale);
+      await expect(getServerSession({ req: request(cookie) })).resolves.toBe(firstSession);
+      await expect(getCalServerSession(request(`theme=dark; ${cookie}`))).resolves.toBe(firstSession);
+    });
+
+    expect(statements.filter((sql) => /["`]AuthSession["`]/.test(sql))).toHaveLength(1);
+    expect(statements.filter((sql) => /["`]Profile["`]/.test(sql))).toHaveLength(1);
+    expect(statements.filter((sql) => /["`]users["`]/.test(sql))).toHaveLength(2);
+
+    await seedPersonalUser(125, "personal@calflare.test", "es");
+    const personalCookie = await calCookie("personal@calflare.test");
+    statements.length = 0;
+
+    await withAuthRequestEnvironment({ ...config(), DB: trackedDb }, async () => {
+      await expect(getCalSessionLocale(request(personalCookie))).resolves.toBe("es");
+      await expect(getCalServerSession(request(personalCookie))).resolves.toMatchObject({
+        upId: "usr-125",
+        user: { id: 125, profile: { id: null, upId: "usr-125" } },
+      });
+      await expect(getCalServerSession(request(personalCookie))).resolves.toMatchObject({ upId: "usr-125" });
+    });
+
+    expect(statements.filter((sql) => /["`]AuthSession["`]/.test(sql))).toHaveLength(1);
+    expect(statements.filter((sql) => /["`]users["`]/.test(sql))).toHaveLength(1);
+    expect(statements.filter((sql) => /["`]Profile["`]/.test(sql))).toHaveLength(0);
+  });
+
+  it("isolates different cookies in one request and isolates separate request scopes", async () => {
+    await seedPersonalUser(124, "other@calflare.test", "fr");
+
+    const firstCookie = await calCookie(email);
+    const secondCookie = await calCookie("other@calflare.test");
+    const sharedConfig = config();
+
+    await withAuthRequestEnvironment(sharedConfig, async () => {
+      await expect(getCalSessionLocale(request(firstCookie))).resolves.toBe("de");
+      await expect(getCalSessionLocale(request(secondCookie))).resolves.toBe("fr");
+      await expect(getCalSessionLocale(request("garbage"))).resolves.toBeNull();
+      await expect(getCalServerSession(request(firstCookie))).resolves.toMatchObject({
+        user: { id: 123, name: "Dual user" },
+      });
+      await expect(getCalServerSession(request(secondCookie))).resolves.toMatchObject({
+        user: { id: 124, name: "User 124" },
+      });
+      await expect(getCalServerSession(request(undefined))).resolves.toBeNull();
+    });
+
+    await db.prepare("UPDATE users SET name = 'Renamed user' WHERE id = 123").run();
+
+    await withAuthRequestEnvironment(sharedConfig, async () => {
+      await expect(getCalServerSession(request(firstCookie))).resolves.toMatchObject({
+        user: { id: 123, name: "Renamed user" },
+      });
+    });
+  });
+
+  it("invalidates the per-request session cache on mid-request renew and sign-out mutations", async () => {
+    const cookie = await calCookie();
+    const requestConfig = config();
+
+    await withAuthRequestEnvironment(requestConfig, async () => {
+      await expect(getCalSessionLocale(request(cookie))).resolves.toBe("de");
+      await expect(getCalServerSession(request(cookie))).resolves.toMatchObject({
+        user: { id: 123, locale: "de" },
+      });
+
+      const updated = await createCalRequestAuth({ ...requestConfig }).handler(
+        new Request(`${origin}/api/auth/cal/update-session`, {
+          method: "POST",
+          headers: { cookie, origin, "content-type": "application/json" },
+          body: JSON.stringify({ data: { locale: "ja" } }),
+        })
+      );
+      expect(updated.status).toBe(200);
+
+      await expect(getCalSessionLocale(request(cookie))).resolves.toBe("ja");
+      await expect(getCalServerSession(request(cookie))).resolves.toMatchObject({
+        user: { id: 123 },
+      });
+
+      const signedOut = await createCalRequestAuth({ ...requestConfig }).handler(
+        new Request(`${origin}/api/auth/sign-out`, {
+          method: "POST",
+          headers: { cookie, origin, "content-type": "application/json" },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(signedOut.status).toBe(200);
+
+      await expect(getCalSessionLocale(request(cookie))).resolves.toBeNull();
+      await expect(getCalServerSession(request(cookie))).resolves.toBeNull();
+    });
   });
 });
