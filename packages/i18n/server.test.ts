@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { createInstance } from "i18next";
+import { describe, expect, it, vi } from "vitest";
 import localeConfig from "../../i18n.json";
 import { getTranslation, loadTranslations, mergeWithEnglishFallback } from "./server";
 
@@ -81,6 +82,16 @@ describe("mergeWithEnglishFallback", () => {
     expect(Object.keys(result)).toContain("italian_greeting");
     expect(Object.keys(result)).toContain("italian_phrase");
   });
+
+  it("deeply freezes merged dictionaries without freezing caller-owned nested inputs", () => {
+    const nested = { custom_action: "Custom" };
+    const result = mergeWithEnglishFallback({ custom_group: nested });
+
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.booking_audit_action)).toBe(true);
+    expect(Object.isFrozen(result.custom_group)).toBe(true);
+    expect(Object.isFrozen(nested)).toBe(false);
+  });
 });
 
 describe("loadTranslations", () => {
@@ -97,6 +108,7 @@ describe("loadTranslations", () => {
 
     expect(result).toHaveProperty("welcome", "Bienvenue");
     expect(result).toHaveProperty("cancel", "Annuler");
+    expect(result.busy_time).toEqual((await loadTranslations("en", "common")).busy_time);
     expect(Object.keys(result).length).toBeGreaterThan(100);
   });
 
@@ -104,12 +116,14 @@ describe("loadTranslations", () => {
     const zhResult = await loadTranslations("zh", "common");
     const zhCNResult = await loadTranslations("zh-CN", "common");
 
-    expect(zhResult).toEqual(zhCNResult);
+    expect(zhResult).toBe(zhCNResult);
   });
 
-  it("falls back to English for unsupported locales", async () => {
+  it("falls back to cached English dictionary for unsupported locales", async () => {
+    const enResult = await loadTranslations("en", "common");
     const result = await loadTranslations("xx-INVALID", "common");
 
+    expect(result).toBe(enResult);
     expect(result).toHaveProperty("welcome", "Welcome");
     expect(result).toHaveProperty("cancel", "Cancel");
   });
@@ -121,14 +135,30 @@ describe("loadTranslations", () => {
     expect(Object.keys(result).length).toBeGreaterThan(100);
   });
 
-  it("returns independent dictionaries on subsequent calls for the same locale", async () => {
-    const first = await loadTranslations("de", "common");
-    const second = await loadTranslations("de", "common");
+  it("returns cached frozen dictionaries across repeated and concurrent calls without cloning", async () => {
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const [firstEn, secondEn] = await Promise.all([
+        loadTranslations("en", "common"),
+        loadTranslations("en", "common"),
+      ]);
+      const [firstNl, secondNl] = await Promise.all([
+        loadTranslations("nl", "common"),
+        loadTranslations("nl", "common"),
+      ]);
+      const thirdNl = await loadTranslations("nl", "common");
 
-    expect(first).toEqual(second);
-    expect(first).not.toBe(second);
-    first.welcome = "request mutation";
-    expect((await loadTranslations("de", "common")).welcome).toBe(second.welcome);
+      expect(firstEn).toBe(secondEn);
+      expect(firstNl).toBe(secondNl);
+      expect(secondNl).toBe(thirdNl);
+      expect(Object.isFrozen(firstEn)).toBe(true);
+      expect(Object.isFrozen(firstEn.booking_audit_action)).toBe(true);
+      expect(Object.isFrozen(firstNl)).toBe(true);
+      expect(Object.isFrozen(firstNl.booking_audit_action)).toBe(true);
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 
   it("includes English fallback keys missing from the locale file", async () => {
@@ -155,6 +185,22 @@ describe("getTranslation", () => {
 
     expect(t("welcome")).toBe("Bienvenue");
     expect(t("cancel")).toBe("Annuler");
+  });
+
+  it("initializes i18next cleanly with frozen dictionaries including initImmediate: false", async () => {
+    const frozenFr = await loadTranslations("fr", "common");
+    const instance = createInstance();
+
+    await instance.init({
+      lng: "fr",
+      resources: { fr: { common: frozenFr } },
+      initImmediate: false,
+    });
+
+    const t = instance.getFixedT("fr", "common");
+    expect(t("welcome")).toBe("Bienvenue");
+    expect(t("busy_time.busy")).toBe("Busy");
+    expect(t("booking_audit_action.created", { host: "Cal" })).toBe("Réservé avec Cal");
   });
 
   it("returns the key itself for missing translation keys", async () => {
@@ -200,12 +246,18 @@ describe("request translation policy", () => {
     expect(dictionary).toEqual({ ...mergeWithEnglishFallback({}), ...original.default });
   });
 
-  it("does not let English resource mutations escape a request", async () => {
+  it("rejects top-level and nested mutations on cached frozen dictionaries", async () => {
     const english = await loadTranslations("en", "common");
-    english.welcome = "changed";
+    expect(() => {
+      Object.assign(english, { welcome: "changed" });
+    }).toThrow(TypeError);
+
     const audit = english.booking_audit_action;
     if (typeof audit === "string") throw new Error("Expected original nested audit dictionary");
-    audit.created = "changed";
+    expect(() => {
+      Object.assign(audit, { created: "changed" });
+    }).toThrow(TypeError);
+
     expect((await getTranslation("en", "common"))("booking_audit_action.created", { host: "Cal" })).toBe(
       "Booked with Cal"
     );

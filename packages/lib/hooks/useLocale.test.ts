@@ -9,7 +9,7 @@ import type { JSX, ReactNode } from "react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useLocale } from "./useLocale";
 
 afterEach(cleanup);
@@ -37,19 +37,31 @@ describe("useLocale provider ownership", () => {
     expect(renderToString(createElement(Second, null, createElement(Message)))).toContain("second request");
   });
 
-  it("shares one instance within a provider and isolates nested mutations between roots", async () => {
+  it("shares one instance within a provider without cloning frozen dictionaries and isolates bundle replacements", async () => {
     const dictionary = await loadTranslations("en", "common");
-    const first = renderHook(() => [useLocale(), useLocale()], { wrapper: wrapper(dictionary) });
-    const second = renderHook(() => useLocale(), { wrapper: wrapper(dictionary) });
-    expect(first.result.current[0].i18n).toBe(first.result.current[1].i18n);
-    expect(first.result.current[0].i18n).not.toBe(second.result.current.i18n);
-    act(() => {
-      first.result.current[0].i18n.addResource("en", "common", "welcome", "changed");
-      first.result.current[0].i18n.getResourceBundle("en", "common").booking_audit_action.created = "changed";
-    });
-    expect(second.result.current.t("welcome")).toBe("Welcome");
-    expect(second.result.current.t("booking_audit_action.created", { host: "Cal" })).toBe("Booked with Cal");
-    expect(dictionary.welcome).toBe("Welcome");
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const first = renderHook(() => [useLocale(), useLocale()], { wrapper: wrapper(dictionary) });
+      const second = renderHook(() => useLocale(), { wrapper: wrapper(dictionary) });
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(first.result.current[0].i18n).toBe(first.result.current[1].i18n);
+      expect(first.result.current[0].i18n).not.toBe(second.result.current.i18n);
+      expect(() => {
+        first.result.current[0].i18n.getResourceBundle("en", "common").booking_audit_action.created =
+          "changed";
+      }).toThrow(TypeError);
+      act(() => {
+        first.result.current[0].i18n.addResourceBundle("en", "common", { welcome: "changed" }, false, true);
+      });
+      expect(first.result.current[0].t("welcome")).toBe("changed");
+      expect(second.result.current.t("welcome")).toBe("Welcome");
+      expect(second.result.current.t("booking_audit_action.created", { host: "Cal" })).toBe(
+        "Booked with Cal"
+      );
+      expect(dictionary.welcome).toBe("Welcome");
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 
   it("updates resources in the same locale and switches locale without replacing children", async () => {
