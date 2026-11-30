@@ -29,7 +29,7 @@ export function AppRouterI18nProvider({
     const i18n = createInstance();
     void i18n.init({
       lng: locale,
-      resources: { [locale]: { [ns]: structuredClone(translations) } },
+      resources: { [locale]: { [ns]: translations } },
       initImmediate: false,
     });
     return { translations, locale, ns, i18n, t: i18n.getFixedT(locale, ns) };
