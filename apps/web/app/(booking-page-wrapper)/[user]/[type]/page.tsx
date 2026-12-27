@@ -1,6 +1,6 @@
-import type { JSX } from "react";
-import { WEBAPP_URL } from "@calcom/lib/constants";
+import { getLocale } from "@calcom/features/auth/lib/getLocale";
 import { loadTranslations } from "@calcom/i18n/server";
+import { WEBAPP_URL } from "@calcom/lib/constants";
 import { buildLegacyCtx, decodeParams } from "@lib/buildLegacyCtx";
 import { getServerSideProps } from "@server/lib/[user]/[type]/getServerSideProps";
 import type { PageProps } from "app/_types";
@@ -9,7 +9,7 @@ import { CustomI18nProvider } from "app/CustomI18nProvider";
 import { withAppDirSsr } from "app/WithAppDirSsr";
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
-import type React from "react";
+import type { JSX } from "react";
 import type { PageProps as LegacyPageProps } from "~/users/views/users-type-public-view";
 import LegacyPage from "~/users/views/users-type-public-view";
 
@@ -21,17 +21,22 @@ const ServerPage = async ({ params, searchParams }: PageProps): Promise<JSX.Elem
   const props = await getData(legacyCtx);
 
   const locale = props.eventData?.interfaceLanguage;
-  if (locale) {
-    const ns = "common";
-    const translations = await loadTranslations(locale, ns);
-    return (
-      <CustomI18nProvider translations={translations} locale={locale} ns={ns}>
-        <LegacyPage {...props} />
-      </CustomI18nProvider>
-    );
+  if (!locale) {
+    return <LegacyPage {...props} />;
   }
 
-  return <LegacyPage {...props} />;
+  const requestLocale = (await getLocale(legacyCtx.req)) ?? "en";
+  if (locale === requestLocale) {
+    return <LegacyPage {...props} />;
+  }
+
+  const ns = "common";
+  const translations = await loadTranslations(locale, ns);
+  return (
+    <CustomI18nProvider translations={translations} locale={locale} ns={ns}>
+      <LegacyPage {...props} />
+    </CustomI18nProvider>
+  );
 };
 
 export const generateMetadata = async ({ params, searchParams }: PageProps): Promise<Metadata> => {

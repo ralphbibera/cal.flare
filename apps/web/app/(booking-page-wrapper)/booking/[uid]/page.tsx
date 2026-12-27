@@ -1,3 +1,5 @@
+import process from "node:process";
+import { getLocale } from "@calcom/features/auth/lib/getLocale";
 import { loadTranslations } from "@calcom/i18n/server";
 import { BookingStatus } from "@calcom/prisma/enums";
 import { buildLegacyCtx } from "@lib/buildLegacyCtx";
@@ -44,16 +46,21 @@ const ServerPage = async ({ params, searchParams }: _PageProps) => {
   const props = await getData(context);
 
   const eventLocale = props.eventType?.interfaceLanguage;
-  if (eventLocale) {
-    const ns = "common";
-    const translations = await loadTranslations(eventLocale, ns);
-    return (
-      <CustomI18nProvider translations={translations} locale={eventLocale} ns={ns}>
-        <OldPage {...props} />
-      </CustomI18nProvider>
-    );
+  if (!eventLocale) {
+    return <OldPage {...props} />;
   }
 
-  return <OldPage {...props} />;
+  const requestLocale = (await getLocale(context.req)) ?? "en";
+  if (eventLocale === requestLocale) {
+    return <OldPage {...props} />;
+  }
+
+  const ns = "common";
+  const translations = await loadTranslations(eventLocale, ns);
+  return (
+    <CustomI18nProvider translations={translations} locale={eventLocale} ns={ns}>
+      <OldPage {...props} />
+    </CustomI18nProvider>
+  );
 };
 export default ServerPage;
