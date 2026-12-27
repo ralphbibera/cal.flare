@@ -7,16 +7,16 @@ import {
   type EventTypeBrandingData,
   getEventTypeService,
 } from "@calcom/features/eventtypes/di/EventTypeService.container";
+import { getTranslation } from "@calcom/i18n/server";
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
 import logger from "@calcom/lib/logger";
-import { getTranslation } from "@calcom/i18n/server";
 import prisma from "@calcom/prisma";
 import type { Prisma } from "@calcom/prisma/client";
 import type { CalendarEvent } from "@calcom/types/Calendar";
 import type { IAbstractPaymentService } from "@calcom/types/PaymentService";
 
-export const handleNoShowFee= async ({
+export const handleNoShowFee = async ({
   booking,
   payment,
 }: {
@@ -161,7 +161,12 @@ export const handleNoShowFee= async ({
       throw new Error("Payment processing failed");
     }
 
-    await sendNoShowFeeChargedEmail(attendee, evt, eventTypeMetdata);
+    // The card is already charged here, so a failed email should not report the charge as failed
+    try {
+      await sendNoShowFeeChargedEmail(attendee, evt, eventTypeMetdata);
+    } catch (emailError) {
+      log.error(`Failed to send no-show fee charged email for paymentId ${payment.id}`, emailError);
+    }
 
     return paymentData;
   } catch (err) {

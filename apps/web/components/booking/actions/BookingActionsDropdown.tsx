@@ -162,6 +162,9 @@ export function BookingActionsDropdown({
     },
   });
 
+  // Controlled so opening the menu re-renders and the time based checks below use the current time
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+
   const isUpcoming = new Date(booking.endTime) >= new Date();
   const isOngoing = isUpcoming && new Date() >= new Date(booking.startTime);
   const isBookingInPast = new Date(booking.endTime) < new Date();
@@ -177,7 +180,6 @@ export function BookingActionsDropdown({
     if (isBookingInPast) return "past";
     return "upcoming";
   };
-
 
   const userEmail = booking.loggedInUser.userEmail;
   const userSeat = booking.seatsReferences.find((seat) => !!userEmail && seat.attendee?.email === userEmail);
@@ -276,12 +278,12 @@ export function BookingActionsDropdown({
       action.id === "reschedule_request"
         ? () => setIsOpenRescheduleDialog(true)
         : action.id === "change_location"
-            ? () => setIsOpenLocationDialog(true)
-            : action.id === "add_members"
-              ? () => setIsOpenAddGuestsDialog(true)
-              : action.id === "reassign"
-                ? () => setIsOpenReassignDialog(true)
-                : undefined,
+          ? () => setIsOpenLocationDialog(true)
+          : action.id === "add_members"
+            ? () => setIsOpenAddGuestsDialog(true)
+            : action.id === "reassign"
+              ? () => setIsOpenReassignDialog(true)
+              : undefined,
   })) as ActionType[];
 
   const baseAfterEventActions = getAfterEventActions(actionContext);
@@ -540,7 +542,7 @@ export function BookingActionsDropdown({
         }
         isPending={isConfirmPending}
       />
-      <Dropdown modal={false}>
+      <Dropdown modal={false} open={isMenuOpen} onOpenChange={setIsMenuOpen}>
         <DropdownMenuTrigger asChild data-testid="booking-actions-dropdown">
           <Button
             type="button"
