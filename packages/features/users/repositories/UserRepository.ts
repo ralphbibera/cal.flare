@@ -1,3 +1,4 @@
+import type { PersonalProfileUser } from "@calcom/features/profile/repositories/ProfileRepository";
 import { ProfileRepository } from "@calcom/features/profile/repositories/ProfileRepository";
 import { getTranslation } from "@calcom/i18n/server";
 import { DEFAULT_SCHEDULE, getAvailabilityFromSchedule } from "@calcom/lib/availability";
@@ -34,6 +35,20 @@ import { UserSchema } from "@calcom/prisma/zod/modelSchema/UserSchema";
 import { userMetadata } from "@calcom/prisma/zod-utils";
 import type { UpId, UserProfile } from "@calcom/types/UserProfile";
 import { z } from "zod";
+
+function hasPersonalProfileFields(user: {
+  id: number;
+  username: string | null;
+}): user is PersonalProfileUser {
+  return (
+    "name" in user &&
+    (typeof user.name === "string" || user.name === null) &&
+    "avatarUrl" in user &&
+    (typeof user.avatarUrl === "string" || user.avatarUrl === null) &&
+    "bufferTime" in user &&
+    typeof user.bufferTime === "number"
+  );
+}
 
 // Prisma reads the `created` column as `createdDate`; the rest of a SQLite user row needs value decoding.
 const userColumns = '*, "created" AS "createdDate"';
@@ -815,7 +830,11 @@ export class UserRepository {
     user: T;
     upId: UpId;
   }) {
-    const profile = await ProfileRepository.findByUpIdWithAuth(upId, user.id);
+    const profile = await ProfileRepository.findByUpIdWithAuth(
+      upId,
+      user.id,
+      hasPersonalProfileFields(user) ? { user } : undefined
+    );
     if (!profile) {
       return {
         ...user,
