@@ -1,9 +1,9 @@
 import { PaymentServiceMap } from "@calcom/app-store/payment.services.generated";
 import { sendNoShowFeeChargedEmail } from "@calcom/emails/billing-email-service";
 import { CredentialRepository } from "@calcom/features/credentials/repositories/CredentialRepository";
+import { getTranslation } from "@calcom/i18n/server";
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
-import { getTranslation } from "@calcom/i18n/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleNoShowFee } from "./handleNoShowFee";
 
@@ -33,7 +33,6 @@ vi.mock("@calcom/features/credentials/repositories/CredentialRepository", () => 
     findPaymentCredentialByAppIdAndTeamId: vi.fn(),
   },
 }));
-
 
 vi.mock("@calcom/prisma", () => ({
   default: {},
@@ -314,6 +313,23 @@ describe("handleNoShowFee", () => {
           payment: mockPayment,
         })
       ).rejects.toThrow(chargeCardError);
+    });
+
+    it("should return the payment when the charge succeeds but the email fails", async () => {
+      mockPaymentService.chargeCard.mockResolvedValue({ success: true, paymentId: "pay_123" });
+
+      vi.mocked(CredentialRepository.findPaymentCredentialByAppIdAndUserIdOrTeamId).mockResolvedValue(
+        mockCredential
+      );
+      vi.mocked(sendNoShowFeeChargedEmail).mockRejectedValueOnce(new Error("SMTP down"));
+
+      const result = await handleNoShowFee({
+        booking: mockBooking,
+        payment: mockPayment,
+      });
+
+      expect(result).toEqual({ success: true, paymentId: "pay_123" });
+      expect(sendNoShowFeeChargedEmail).toHaveBeenCalled();
     });
 
     it("should handle generic payment errors", async () => {
