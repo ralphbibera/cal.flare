@@ -169,4 +169,12 @@ describe("StripePaymentService.chargeCard", () => {
     expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled();
     expect(mockPrisma.payment.update).not.toHaveBeenCalled();
   });
+
+  it("does not mark payment succeeded when Stripe returns a non-succeeded intent", async () => {
+    mockStripe.paymentIntents.create.mockResolvedValue({ id: "pi_processing", status: "processing" });
+    const paymentService = BuildPaymentService(credentials);
+
+    await expect(paymentService.chargeCard(payment, 10)).rejects.toThrow("could_not_charge_card");
+    expect(mockPrisma.payment.update).not.toHaveBeenCalled();
+  });
 });

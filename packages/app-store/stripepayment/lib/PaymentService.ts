@@ -320,6 +320,14 @@ class StripePaymentService implements IAbstractPaymentService {
           idempotencyKey: `no-show-fee-${payment.id}-${failedAttempts.length}`,
         }));
 
+      // Only mark the payment succeeded once Stripe confirms a succeeded intent (prevents
+      // processing/requires_action replays from prematurely marking D1 paid and emailing).
+      if (paymentIntent.status !== "succeeded") {
+        throw new Error(
+          `No-show fee charge is not succeeded (status: ${paymentIntent.status}) for payment ${payment.id}`
+        );
+      }
+
       const paymentData = await prisma.payment.update({
         where: {
           id: payment.id,
