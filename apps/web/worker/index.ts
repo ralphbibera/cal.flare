@@ -7,6 +7,7 @@ import { withCloudflareEmail } from "@calcom/lib/cloudflareEmailTransport";
 import { WEBAPP_URL } from "@calcom/lib/constants";
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
+import { withWaitUntil } from "@calcom/lib/waitUntil";
 import { withD1Database } from "@calcom/prisma/d1";
 import { withSentry } from "@sentry/cloudflare";
 import handler from "vinext/server/fetch-handler";
@@ -23,7 +24,7 @@ type WorkerEnvironment = SentryEnvironment &
   Env &
   ScheduleEnvironment;
 
-async function serve(
+async function serveRequest(
   request: Parameters<typeof handler.fetch>[0],
   env: WorkerEnvironment,
   ctx: Parameters<typeof handler.fetch>[2]
@@ -78,6 +79,17 @@ async function serve(
         ),
       (promise) => ctx.waitUntil(promise)
     )
+  );
+}
+
+function serve(
+  request: Parameters<typeof handler.fetch>[0],
+  env: WorkerEnvironment,
+  ctx: Parameters<typeof handler.fetch>[2]
+) {
+  return withWaitUntil(
+    (promise) => ctx.waitUntil(promise),
+    () => serveRequest(request, env, ctx)
   );
 }
 
