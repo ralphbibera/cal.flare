@@ -7,7 +7,7 @@ import type { setSessionCookie } from "better-auth/cookies";
 import { deleteSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import { authorizeCredentials, authorizeCredentialsForRequest } from "./authorizeCredentials";
-import { createBetterAuth } from "./better-auth";
+import { betterAuthOptions } from "./better-auth";
 import { createCalMagicLink } from "./cal-magic-link";
 import type { OAuthProvidersConfig } from "./cal-oauth";
 import {
@@ -28,8 +28,9 @@ import { createCalSessionStore } from "./cal-session-store";
 import { ErrorCode } from "./ErrorCode";
 import type { OAuthSignInPort } from "./OAuthSignIn.types";
 import type { CredentialPolicy } from "./request-context";
+import { getAuthRequestSessionCache, invalidateAuthRequestSessionCache } from "./request-context";
 
-type AuthConfig = Parameters<typeof createBetterAuth>[0] & {
+type AuthConfig = Parameters<typeof betterAuthOptions>[0] & {
   webappURL: string;
   credentialPolicy?: CredentialPolicy;
   oauth?: OAuthProvidersConfig;
@@ -67,7 +68,7 @@ function noStore(ctx: EndpointContext) {
 }
 
 export function createCalCredentialsAuth(config: AuthConfig) {
-  const core = createBetterAuth(config);
+  const coreOptions = betterAuthOptions(config);
   const sessions = createCalSessionStore(config);
   const origin = new URL(config.baseURL).origin;
 
@@ -91,17 +92,24 @@ export function createCalCredentialsAuth(config: AuthConfig) {
   // Shared by the provider registration and the endpoint that advertises them to the booking overlay.
   const oauthProviders = oauthSignIn ? (config.oauth ?? readOAuthProvidersConfig()) : undefined;
   const auth = betterAuth({
-    ...core.options,
+    ...coreOptions,
     ...(oauthSignIn &&
       oauthProviders && {
         socialProviders: socialProviderOptions(oauthProviders, config.baseURL),
         disabledPaths: [
           // The core disables social sign-in; only Cal's callbacks below may complete it.
-          ...(core.options.disabledPaths ?? []).filter((path) => path !== "/sign-in/social"),
+          ...(coreOptions.disabledPaths ?? []).filter((path) => path !== "/sign-in/social"),
           // Its session carries no Cal claims; /callback/google and /callback/azure-ad are Cal endpoints.
           "/callback/microsoft",
         ],
       }),
+    databaseHooks: {
+      session: {
+        create: { after: async () => invalidateAuthRequestSessionCache() },
+        update: { after: async () => invalidateAuthRequestSessionCache() },
+        delete: { after: async () => invalidateAuthRequestSessionCache() },
+      },
+    },
     // Cal's authorizer owns throttling and its position in the credential guard order.
     rateLimit: { enabled: false },
     plugins: [
@@ -156,8 +164,9 @@ export function createCalCredentialsAuth(config: AuthConfig) {
             { method: "GET", requireHeaders: true },
             async (ctx) => {
               noStore(ctx);
-              const stored = await sessions.read(ctx);
+              const stored = await sessions.readFresh(ctx);
               if (!stored) {
+                invalidateAuthRequestSessionCache();
                 if (ctx.getCookie(ctx.context.authCookies.sessionToken.name)) deleteSessionCookie(ctx);
                 return ctx.json(null);
               }
@@ -175,6 +184,7 @@ export function createCalCredentialsAuth(config: AuthConfig) {
                 expectedUpdatedAt: stored.session.updatedAt,
               });
               if (result.status === "invalid") {
+                invalidateAuthRequestSessionCache();
                 if (ctx.getCookie(ctx.context.authCookies.sessionToken.name)) deleteSessionCookie(ctx);
                 return ctx.json(null);
               }
@@ -190,9 +200,11 @@ export function createCalCredentialsAuth(config: AuthConfig) {
             },
             async (ctx) => {
               noStore(ctx);
-              const stored = await sessions.read(ctx);
-              if (!stored)
+              const stored = await sessions.readFresh(ctx);
+              if (!stored) {
+                invalidateAuthRequestSessionCache();
                 throw APIError.from("UNAUTHORIZED", { code: "UNAUTHORIZED", message: "unauthorized" });
+              }
               const data = ctx.body?.data ?? {};
               let current = stored;
               for (let attempt = 0; attempt < 2; attempt++) {
@@ -213,6 +225,7 @@ export function createCalCredentialsAuth(config: AuthConfig) {
                   return ctx.json(browserSession(result.session.claims, result.session.profile));
                 }
                 if (result.status === "invalid") {
+                  invalidateAuthRequestSessionCache();
                   throw APIError.from("UNAUTHORIZED", { code: "UNAUTHORIZED", message: "unauthorized" });
                 }
                 current = result.session;
@@ -223,10 +236,33 @@ export function createCalCredentialsAuth(config: AuthConfig) {
           calServerSession: createAuthEndpoint.serverOnly(
             { method: "GET", requireHeaders: true },
             async (ctx) => {
+              const cache = getAuthRequestSessionCache();
+              const generation = cache?.generation;
               const stored = await sessions.read(ctx);
-              return stored
-                ? projectCalServerSession({ ...stored, expiresAt: stored.session.expiresAt })
-                : null;
+              if (!stored) return null;
+              const token = stored.session.token;
+              if (cache && cache.generation === generation) {
+                const cached = cache.serverSessionByToken.get(token);
+                if (cached) {
+                  const resolved = await cached;
+                  return resolved && Date.parse(resolved.expires) > Date.now() ? resolved : null;
+                }
+              }
+              const pending = projectCalServerSession({
+                ...stored,
+                expiresAt: stored.session.expiresAt,
+              });
+              if (cache && cache.generation === generation) {
+                const tracked = pending.catch((error) => {
+                  if (cache.generation === generation && cache.serverSessionByToken.get(token) === tracked) {
+                    cache.serverSessionByToken.delete(token);
+                  }
+                  throw error;
+                });
+                cache.serverSessionByToken.set(token, tracked);
+                return tracked;
+              }
+              return pending;
             }
           ),
           calSessionClaims: createAuthEndpoint.serverOnly(

@@ -5,6 +5,7 @@ import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import type { CalClaims, CalProfileContext } from "./cal-session";
 import { calClaimsSchema, profileContextSchema, sessionExpiresAt } from "./cal-session";
+import { getAuthRequestSessionCache, invalidateAuthRequestSessionCache } from "./request-context";
 
 type SessionContext = Parameters<typeof setSessionCookie>[0];
 type BetterAuthSessionArg = Parameters<typeof setSessionCookie>[1];
@@ -106,7 +107,7 @@ function toStoredSession(
 }
 
 export function createCalSessionStore({ DB }: D1Environment) {
-  async function read(ctx: SessionContext): Promise<StoredCalSession | null> {
+  async function readFromDatabase(ctx: SessionContext): Promise<StoredCalSession | null> {
     const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
     if (!token) return null;
     // Join users directly so locked accounts immediately read as unauthenticated in one round-trip.
@@ -166,6 +167,28 @@ export function createCalSessionStore({ DB }: D1Environment) {
     );
   }
 
+  async function read(ctx: SessionContext): Promise<StoredCalSession | null> {
+    const cookieName = ctx.context.authCookies.sessionToken.name;
+    const rawCookie = ctx.getCookie(cookieName);
+    if (!rawCookie) return null;
+    const cacheKey = `${cookieName}=${rawCookie}`;
+    const cache = getAuthRequestSessionCache();
+    const generation = cache?.generation;
+    const cached = cache?.storedByCookie.get(cacheKey);
+    if (cached) {
+      const resolved = await cached;
+      return resolved && resolved.session.expiresAt.getTime() > Date.now() ? resolved : null;
+    }
+    const pending = readFromDatabase(ctx).catch((error) => {
+      if (cache && cache.generation === generation && cache.storedByCookie.get(cacheKey) === pending) {
+        cache.storedByCookie.delete(cacheKey);
+      }
+      throw error;
+    });
+    cache?.storedByCookie.set(cacheKey, pending);
+    return pending;
+  }
+
   async function renewChecked(
     ctx: SessionContext,
     input: {
@@ -175,8 +198,11 @@ export function createCalSessionStore({ DB }: D1Environment) {
       expectedUpdatedAt?: Date;
     }
   ): Promise<RenewSessionResult> {
-    const current = await read(ctx);
-    if (!current || current.claims.id !== input.claims.id) return { status: "invalid" };
+    const current = await readFromDatabase(ctx);
+    if (!current || current.claims.id !== input.claims.id) {
+      invalidateAuthRequestSessionCache();
+      return { status: "invalid" };
+    }
     const rawSessionCookie = ctx.getCookie(ctx.context.authCookies.sessionToken.name);
     const rawDontRememberCookie = ctx.getCookie(ctx.context.authCookies.dontRememberToken.name);
     const dontRememberMe = rawDontRememberCookie
@@ -208,6 +234,7 @@ export function createCalSessionStore({ DB }: D1Environment) {
         input.claims.id
       )
       .first();
+    invalidateAuthRequestSessionCache();
     if (updatedRaw) {
       const renewed = toStoredSession(
         {
@@ -240,13 +267,14 @@ export function createCalSessionStore({ DB }: D1Environment) {
       }
       return { status: "updated", session: renewed };
     }
-    const latest = await read(ctx);
+    const latest = await readFromDatabase(ctx);
     if (!latest || latest.claims.id !== input.claims.id) return { status: "invalid" };
     return { status: "conflict", session: latest };
   }
 
   return {
     read,
+    readFresh: readFromDatabase,
     renewChecked,
     async issue(
       ctx: SessionContext,
@@ -331,6 +359,7 @@ export function createCalSessionStore({ DB }: D1Environment) {
       const created = toStoredSession(userRow, sessionRow);
       if (!created) throw new ErrorWithCode(ErrorCode.InternalServerError, "Cal auth mapping is missing");
       await setSessionCookie(ctx, { session: created.session, user: created.user }, false);
+      invalidateAuthRequestSessionCache();
     },
     async renew(
       ctx: SessionContext,
@@ -345,9 +374,16 @@ export function createCalSessionStore({ DB }: D1Environment) {
       return result.status === "invalid" ? null : result.session;
     },
     async revoke(ctx: SessionContext) {
-      const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
-      if (token) await ctx.context.internalAdapter.deleteSession(token);
-      deleteSessionCookie(ctx);
+      try {
+        const token = await ctx.getSignedCookie(
+          ctx.context.authCookies.sessionToken.name,
+          ctx.context.secret
+        );
+        if (token) await ctx.context.internalAdapter.deleteSession(token);
+        deleteSessionCookie(ctx);
+      } finally {
+        invalidateAuthRequestSessionCache();
+      }
     },
   };
 }

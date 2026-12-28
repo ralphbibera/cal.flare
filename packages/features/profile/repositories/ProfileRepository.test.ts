@@ -1,5 +1,5 @@
 import prismock from "@calcom/testing/lib/__mocks__/prisma";
-import type { Prisma } from "@calcom/prisma/client";
+import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
 import { MembershipRole } from "@calcom/prisma/enums";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LookupTarget, ProfileRepository } from "./ProfileRepository";
@@ -468,6 +468,87 @@ describe("ProfileRepository.findByUpIdWithAuth - IDOR Security Fix", () => {
 
       expect(result).not.toBeNull();
       expect(result?.id).toBe(profile3.id);
+    });
+  });
+
+  describe("Query reduction and preloaded user handling", () => {
+    it("reuses a preloaded matching user for personal usr-<id> profiles without querying users again", async () => {
+      const preloadedUser = {
+        id: user1.id,
+        username: user1.username,
+        name: "User 1",
+        avatarUrl: "https://example.com/user1.png",
+        bufferTime: 15,
+      };
+      const baseline = await ProfileRepository.findByUpIdWithAuth(`usr-${user1.id}`, user1.id);
+
+      const userFindUniqueSpy = vi.spyOn(prismock.user, "findUnique");
+      const withPreloaded = await ProfileRepository.findByUpIdWithAuth(`usr-${user1.id}`, user1.id, {
+        user: preloadedUser,
+      });
+      const enriched = await new UserRepository(prismock).enrichUserWithTheProfile({
+        user: preloadedUser,
+        upId: `usr-${user1.id}`,
+      });
+
+      expect(userFindUniqueSpy).not.toHaveBeenCalled();
+      expect(withPreloaded).toEqual({
+        ...baseline,
+        avatarUrl: preloadedUser.avatarUrl,
+        bufferTime: preloadedUser.bufferTime,
+      });
+      expect(enriched.profile).toEqual(withPreloaded);
+    });
+
+    it("never substitutes a preloaded caller user when resolving another user's usr-<id> profile", async () => {
+      const callerUser = {
+        id: user1.id,
+        username: user1.username,
+        name: "User 1",
+        avatarUrl: null,
+        bufferTime: 10,
+      };
+      await expect(
+        ProfileRepository.findByUpIdWithAuth(`usr-${user2.id}`, user1.id, { user: callerUser })
+      ).resolves.toBeNull();
+
+      await prismock.membership.updateMany({
+        where: { userId: user1.id, teamId: org1.id },
+        data: { role: MembershipRole.ADMIN },
+      });
+      await prismock.membership.create({
+        data: { userId: user2.id, teamId: org1.id, role: MembershipRole.MEMBER, accepted: true },
+      });
+
+      const userFindUniqueSpy = vi.spyOn(prismock.user, "findUnique");
+      const authorizedTarget = await ProfileRepository.findByUpIdWithAuth(`usr-${user2.id}`, user1.id, {
+        user: callerUser,
+      });
+      expect(userFindUniqueSpy).toHaveBeenCalledTimes(1);
+      expect(authorizedTarget).toMatchObject({
+        id: null,
+        upId: `usr-${user2.id}`,
+        username: user2.username,
+        name: "User 2",
+      });
+    });
+
+    it("checks organization profile ownership in memory without re-querying prisma.profile.findUnique", async () => {
+      const profileFindFirstSpy = vi.spyOn(prismock.profile, "findFirst");
+      const profileFindUniqueSpy = vi.spyOn(prismock.profile, "findUnique");
+      const membershipFindFirstSpy = vi.spyOn(prismock.membership, "findFirst");
+
+      const ownProfile = await ProfileRepository.findByUpIdWithAuth(profile1.upId, user1.id);
+      expect(ownProfile).toMatchObject({ id: profile1.id, upId: profile1.upId, organizationId: org1.id });
+      expect(profileFindFirstSpy).toHaveBeenCalledTimes(1);
+      expect(profileFindUniqueSpy).not.toHaveBeenCalled();
+      expect(membershipFindFirstSpy).not.toHaveBeenCalled();
+
+      const foreignDenied = await ProfileRepository.findByUpIdWithAuth(profile2.upId, user1.id);
+      expect(foreignDenied).toBeNull();
+      expect(profileFindFirstSpy).toHaveBeenCalledTimes(2);
+      expect(profileFindUniqueSpy).not.toHaveBeenCalled();
+      expect(membershipFindFirstSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

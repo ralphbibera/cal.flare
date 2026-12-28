@@ -8,10 +8,11 @@ import { Prisma } from "@calcom/prisma/client";
 import { D1_IN_LIST_CHUNK_SIZE, findManyInChunks, getD1Database } from "@calcom/prisma/d1";
 import { runD1Batch } from "@calcom/prisma/d1-batch";
 import { MembershipRole } from "@calcom/prisma/enums";
-import { userMetadata } from "@calcom/prisma/zod-utils";
 import type { UpId, UserAsPersonalProfile, UserProfile } from "@calcom/types/UserProfile";
 import { v4 as uuidv4 } from "uuid";
 import type { IProfileRepository } from "./IProfileRepository";
+
+export type PersonalProfileUser = Pick<PrismaUser, "id" | "username" | "name" | "avatarUrl" | "bufferTime">;
 
 const whereClauseForOrgWithSlugOrRequestedSlug = (..._args: unknown[]) => ({});
 const getParsedTeam = <T>(team: T): T => team;
@@ -144,8 +145,8 @@ export class ProfileRepository implements IProfileRepository {
   }
 
   // This is a minimal replication of UserRepository.findById only selecting the data we need here to prevent circular dependency
-  private static async findUserByid({ id }: { id: number }) {
-    const user = await prisma.user.findUnique({
+  private static async findUserByid({ id }: { id: number }): Promise<PersonalProfileUser | null> {
+    return prisma.user.findUnique({
       where: {
         id,
       },
@@ -155,17 +156,8 @@ export class ProfileRepository implements IProfileRepository {
         name: true,
         avatarUrl: true,
         bufferTime: true,
-        metadata: true,
       },
     });
-
-    if (!user) {
-      return null;
-    }
-    return {
-      ...user,
-      metadata: userMetadata.parse(user.metadata),
-    };
   }
 
   private static getInheritedDataFromUser({
@@ -563,7 +555,7 @@ export class ProfileRepository implements IProfileRepository {
     return normalizeProfile(profile);
   }
 
-  static async findByUpIdWithAuth(upId: string, userId: number) {
+  static async findByUpIdWithAuth(upId: string, userId: number, options?: { user?: PersonalProfileUser }) {
     const lookupTarget = ProfileRepository.getLookupTarget(upId);
     log.debug("findByUpIdWithAuth", safeStringify({ upId, lookupTarget, userId }));
 
@@ -586,7 +578,10 @@ export class ProfileRepository implements IProfileRepository {
         }
       }
 
-      const user = await ProfileRepository.findUserByid({ id: targetUserId });
+      const user =
+        options?.user?.id === targetUserId
+          ? options.user
+          : await ProfileRepository.findUserByid({ id: targetUserId });
       if (!user) {
         return null;
       }
@@ -608,7 +603,8 @@ export class ProfileRepository implements IProfileRepository {
       }
       rawProfile = await prisma.profile.findFirst({
         where: { uid: lookupTarget.uid },
-        include: {
+        select: {
+          ...profileSelect,
           user: { select: userSelect },
           organization: {
             select: organizationWithSettingsAndMembersSelect,
@@ -619,7 +615,8 @@ export class ProfileRepository implements IProfileRepository {
       // Legacy numeric ID lookup (deprecated)
       rawProfile = await prisma.profile.findUnique({
         where: { id: lookupTarget.id },
-        include: {
+        select: {
+          ...profileSelect,
           user: { select: userSelect },
           movedFromUser: { select: { id: true } },
           organization: {
@@ -668,6 +665,7 @@ export class ProfileRepository implements IProfileRepository {
         userId,
         profileId,
         organizationId,
+        profileUserId: rawProfile.userId,
       });
 
       if (!hasAccess) {
@@ -756,22 +754,18 @@ export class ProfileRepository implements IProfileRepository {
     userId,
     profileId,
     organizationId,
+    profileUserId,
   }: {
     userId: number;
     profileId: number | null;
     organizationId: number | null;
+    profileUserId: number;
   }): Promise<boolean> {
     if (!profileId || !organizationId) {
       return false;
     }
 
-    // Check if user owns the profile
-    const profile = await prisma.profile.findUnique({
-      where: { id: profileId },
-      select: { userId: true },
-    });
-
-    if (profile?.userId === userId) {
+    if (profileUserId === userId) {
       return true;
     }
 
