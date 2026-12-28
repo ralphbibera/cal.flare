@@ -16,10 +16,7 @@ export async function getServerTranslations(locale: string, namespaces: string[]
   const entries = await Promise.all(
     locales.map(async (language): Promise<[string, Record<string, TranslationDictionary>]> => {
       const dictionary = await loadDictionary(language);
-      return [
-        language,
-        Object.fromEntries(namespaces.map((ns) => [ns, ns === "common" ? structuredClone(dictionary) : {}])),
-      ];
+      return [language, Object.fromEntries(namespaces.map((ns) => [ns, ns === "common" ? dictionary : {}]))];
     })
   );
   const initialI18nStore = Object.fromEntries(entries);

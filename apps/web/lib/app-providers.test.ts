@@ -73,19 +73,30 @@ describe("Pages translation adapter", () => {
     }
   });
 
-  it("isolates same-locale SSR roots, nested resources and serialized props", async () => {
-    const payload = await getServerTranslations("en", ["common", "vital"]);
-    const instances: i18n[] = [];
-    renderToString(tree(payload, (instance) => instances.push(instance)));
-    renderToString(tree(payload, (instance) => instances.push(instance)));
-    const [first, second] = instances;
-    expect(first).not.toBe(second);
-    first.addResource("en", "common", "welcome", "changed");
-    first.getResourceBundle("en", "common").booking_audit_action.created = "changed";
-    expect(second.t("welcome")).toBe("Welcome");
-    expect(second.t("booking_audit_action.created", { host: "Cal" })).toBe("Booked with Cal");
-    expect(payload._nextI18Next.initialI18nStore.en.common.welcome).toBe("Welcome");
-    expect(renderToString(tree(payload))).toContain("Welcome");
+  it("isolates same-locale SSR roots without cloning frozen dictionaries", async () => {
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const payload = await getServerTranslations("en", ["common", "vital"]);
+      const instances: i18n[] = [];
+      renderToString(tree(payload, (instance) => instances.push(instance)));
+      renderToString(tree(payload, (instance) => instances.push(instance)));
+      expect(cloneSpy).not.toHaveBeenCalled();
+      const [first, second] = instances;
+      expect(first).not.toBe(second);
+      expect(Object.isFrozen(payload._nextI18Next.initialI18nStore.en.common)).toBe(true);
+      expect(() => first.addResource("en", "common", "welcome", "changed")).toThrow(TypeError);
+      expect(() => {
+        first.getResourceBundle("en", "common").booking_audit_action.created = "changed";
+      }).toThrow(TypeError);
+      first.addResourceBundle("en", "common", { welcome: "changed" }, false, true);
+      expect(first.t("welcome")).toBe("changed");
+      expect(second.t("welcome")).toBe("Welcome");
+      expect(second.t("booking_audit_action.created", { host: "Cal" })).toBe("Booked with Cal");
+      expect(payload._nextI18Next.initialI18nStore.en.common.welcome).toBe("Welcome");
+      expect(renderToString(tree(payload))).toContain("Welcome");
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 
   it("retains Chinese, unsupported-locale and missing-namespace behavior", async () => {
