@@ -1,6 +1,5 @@
 import logger from "@calcom/lib/logger";
 import type { CredentialPayload } from "@calcom/types/Credential";
-
 import { CrmServiceMap } from "../crm.apps.generated";
 
 const log = logger.getSubLogger({ prefix: ["CrmManager"] });
@@ -10,14 +9,23 @@ export const getCrm = async (credential: CredentialPayload, appOptions?: Record<
 
   const crmName = crmType.split("_")[0];
 
-  const crmServiceImportFn = await CrmServiceMap[crmName as keyof typeof CrmServiceMap];
+  const loadCrmService = Object.hasOwn(CrmServiceMap, crmName)
+    ? CrmServiceMap[crmName as keyof typeof CrmServiceMap]
+    : undefined;
 
-  if (!crmServiceImportFn) {
+  if (typeof loadCrmService !== "function") {
     log.warn(`crm of type ${crmType} is not implemented`);
     return null;
   }
 
-  const createCrmService = crmServiceImportFn.default;
+  const crmServiceModule = await loadCrmService();
+
+  if (!crmServiceModule) {
+    log.warn(`crm of type ${crmType} is not implemented`);
+    return null;
+  }
+
+  const createCrmService = crmServiceModule.default;
 
   if (!createCrmService) {
     log.warn(`crm of type ${crmType} is not implemented`);

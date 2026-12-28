@@ -13,10 +13,19 @@ export function getOrCreateCalendarServiceMock(key: string): ReturnType<typeof v
 }
 
 vi.mock("@calcom/app-store/calendar.services.generated", () => ({
-  CalendarServiceMap: new Proxy({} as Record<string, Promise<{ default: ReturnType<typeof vi.fn> }>>, {
+  CalendarServiceMap: new Proxy({} as Record<string, () => Promise<{ default: ReturnType<typeof vi.fn> }>>, {
     get(_target, prop: string) {
       if (typeof prop === "symbol") return undefined;
-      return Promise.resolve({ default: getOrCreateCalendarServiceMock(prop) });
+      return () => Promise.resolve({ default: getOrCreateCalendarServiceMock(prop) });
+    },
+    // Support Object.hasOwn() checks on the mocked map without matching Object.prototype keys.
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop !== "string" || prop in Object.prototype) return undefined;
+      return {
+        configurable: true,
+        enumerable: true,
+        value: () => Promise.resolve({ default: getOrCreateCalendarServiceMock(prop) }),
+      };
     },
   }),
 }));
@@ -31,7 +40,15 @@ vi.mock("@calcom/app-store/video.adapters.generated", () => ({
         if (typeof prop === "string" && mockVideoAdapterRegistry[prop]) {
           return mockVideoAdapterRegistry[prop];
         }
-        return Promise.resolve({ default: vi.fn() });
+        return () => Promise.resolve({ default: vi.fn() });
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        if (typeof prop !== "string" || prop in Object.prototype) return undefined;
+        return {
+          configurable: true,
+          enumerable: true,
+          value: mockVideoAdapterRegistry[prop] ?? (() => Promise.resolve({ default: vi.fn() })),
+        };
       },
     }
   ),

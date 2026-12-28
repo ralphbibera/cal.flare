@@ -611,10 +611,14 @@ export async function addEventTypesToDb(
     }
 
     if (destinationCalendarInput?.create) {
-      const { credential, user: _dcUser, eventType: _dcEventType, ...calendarData } =
-        destinationCalendarInput.create as Prisma.DestinationCalendarCreateInput & {
-          credentialId?: number | null;
-        };
+      const {
+        credential,
+        user: _dcUser,
+        eventType: _dcEventType,
+        ...calendarData
+      } = destinationCalendarInput.create as Prisma.DestinationCalendarCreateInput & {
+        credentialId?: number | null;
+      };
       await prisma.destinationCalendar.create({
         data: {
           ...(calendarData as unknown as Prisma.DestinationCalendarUncheckedCreateInput),
@@ -2405,9 +2409,10 @@ export function mockVideoApp({
     };
   };
 
-  mockVideoAdapterRegistry[appStoreLookupKey] = Promise.resolve({
-    default: mockVideoAdapter,
-  });
+  mockVideoAdapterRegistry[appStoreLookupKey] = () =>
+    Promise.resolve({
+      default: mockVideoAdapter,
+    });
 
   return {
     createMeetingCalls,
@@ -2481,9 +2486,10 @@ export function mockErrorOnVideoMeetingCreation({
     },
   });
 
-  mockVideoAdapterRegistry[appStoreLookupKey] = Promise.resolve({
-    default: mockErrorAdapter,
-  });
+  mockVideoAdapterRegistry[appStoreLookupKey] = () =>
+    Promise.resolve({
+      default: mockErrorAdapter,
+    });
 }
 
 export function mockCrmApp(
@@ -2547,9 +2553,10 @@ export function mockCrmApp(
       ...original,
       CrmServiceMap: {
         ...original.CrmServiceMap,
-        [metadataLookupKey]: Promise.resolve({
-          default: MockCrmService,
-        }),
+        [metadataLookupKey]: () =>
+          Promise.resolve({
+            default: MockCrmService,
+          }),
       },
     };
   });

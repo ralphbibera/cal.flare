@@ -145,10 +145,12 @@ function generateFiles() {
     objectName: string,
     {
       lazyImport = false,
+      lazyThunk = false,
       importConfig,
       entryObjectKeyGetter = (app) => app.name,
     }: {
       lazyImport?: boolean;
+      lazyThunk?: boolean;
       importConfig: ImportConfig;
       entryObjectKeyGetter?: (arg: App, importName?: string) => string;
     },
@@ -218,6 +220,10 @@ function generateFiles() {
                   chosenConfig.fileToBeImported
                 )}")),`
               );
+            } else if (lazyThunk) {
+              output.push(
+                `"${key}": () => import("${getModulePath(app.path, chosenConfig.fileToBeImported)}"),`
+              );
             } else {
               output.push(`"${key}": import("${getModulePath(app.path, chosenConfig.fileToBeImported)}"),`);
             }
@@ -250,6 +256,7 @@ function generateFiles() {
         fileToBeImported: "api/index.ts",
       },
       lazyImport: true,
+      lazyThunk: true,
     })
   );
 
@@ -359,6 +366,7 @@ function generateFiles() {
           importName: "default",
         },
         lazyImport: true,
+        lazyThunk: true,
       },
       isCrmApp
     )
@@ -373,6 +381,7 @@ function generateFiles() {
         importName: "default",
       },
       lazyImport: true,
+      lazyThunk: true,
     },
     isCalendarApp
   );
@@ -461,6 +470,7 @@ function generateFiles() {
         importName: "default",
       },
       lazyImport: true,
+      lazyThunk: true,
     },
     (app: App) => {
       return fs.existsSync(path.join(APP_STORE_PATH, app.path, "lib/VideoApiAdapter.ts"));
