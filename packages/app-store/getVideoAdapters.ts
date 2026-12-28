@@ -15,14 +15,18 @@ export const getVideoAdapters = async (withCredentials: CredentialPayload[]): Pr
     const appName = cred.type.split("_").join(""); // Transform `zoom_video` to `zoomvideo`;
     log.silly("Getting video adapter for", safeStringify({ appName, cred: getPiiFreeCredential(cred) }));
 
-    let loadVideoAdapter = VideoApiAdapterMap[appName as keyof typeof VideoApiAdapterMap];
+    let loadVideoAdapter = Object.hasOwn(VideoApiAdapterMap, appName)
+      ? VideoApiAdapterMap[appName as keyof typeof VideoApiAdapterMap]
+      : undefined;
 
     // fallback: transforms zoom_video to zoom
     if (typeof loadVideoAdapter !== "function") {
       const appTypeVariant = cred.type.substring(0, cred.type.lastIndexOf("_"));
       log.silly(`Adapter not found for ${appName}, trying fallback ${appTypeVariant}`);
 
-      loadVideoAdapter = VideoApiAdapterMap[appTypeVariant as keyof typeof VideoApiAdapterMap];
+      loadVideoAdapter = Object.hasOwn(VideoApiAdapterMap, appTypeVariant)
+        ? VideoApiAdapterMap[appTypeVariant as keyof typeof VideoApiAdapterMap]
+        : undefined;
     }
 
     if (typeof loadVideoAdapter !== "function") {

@@ -93,6 +93,36 @@ describe("lazy app-store provider maps", () => {
     expect(unrequestedEvaluated).not.toHaveBeenCalled();
   });
 
+  it("ignores inherited Object.prototype keys in getCrm, getCalendar, and getVideoAdapters", async () => {
+    const { getCrm } = await import("./_utils/getCrm");
+    const { getCalendar } = await import("./_utils/getCalendar");
+    const { getVideoAdapters } = await import("./getVideoAdapters");
+
+    for (const protoKey of ["hasOwnProperty", "valueOf", "toString"]) {
+      const credential = {
+        id: 1,
+        type: `${protoKey}_crm`,
+        key: { apiKey: "test" },
+        encryptedKey: null,
+        userId: 1,
+        user: { email: "test@example.com" },
+        appId: protoKey,
+        invalid: false,
+        teamId: null,
+        delegationCredentialId: null,
+      };
+      expect(await getCrm(credential)).toBeNull();
+      expect(
+        await getCalendar({
+          ...credential,
+          type: `${protoKey}_other_calendar`,
+          delegatedTo: null,
+        })
+      ).toBeNull();
+      expect(await getVideoAdapters([{ ...credential, type: `${protoKey}_video` }])).toEqual([]);
+    }
+  });
+
   it("does not poison subsequent calls after a transient import failure", async () => {
     let attempts = 0;
     const providerFactory = vi.fn(() => ({ provider: "transient" }));

@@ -27,8 +27,10 @@ export const getCalendar = async (
     calendarType = calendarType.split("_crm")[0];
   }
 
-  const loadCalendarApp =
-    CalendarServiceMap[calendarType.split("_").join("") as keyof typeof CalendarServiceMap];
+  const calendarKey = calendarType.split("_").join("");
+  const loadCalendarApp = Object.hasOwn(CalendarServiceMap, calendarKey)
+    ? CalendarServiceMap[calendarKey as keyof typeof CalendarServiceMap]
+    : undefined;
 
   if (typeof loadCalendarApp !== "function") {
     log.warn(`calendar of type ${calendarType} is not implemented`);

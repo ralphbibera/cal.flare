@@ -9,7 +9,9 @@ export const getCrm = async (credential: CredentialPayload, appOptions?: Record<
 
   const crmName = crmType.split("_")[0];
 
-  const loadCrmService = CrmServiceMap[crmName as keyof typeof CrmServiceMap];
+  const loadCrmService = Object.hasOwn(CrmServiceMap, crmName)
+    ? CrmServiceMap[crmName as keyof typeof CrmServiceMap]
+    : undefined;
 
   if (typeof loadCrmService !== "function") {
     log.warn(`crm of type ${crmType} is not implemented`);
