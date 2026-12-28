@@ -42,7 +42,7 @@ jobs:
   integration:
     timeout-minutes: 20
     name: Integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       mailhog:
         image: mailhog/mailhog:v1.0.1
