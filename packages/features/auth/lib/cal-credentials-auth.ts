@@ -169,11 +169,16 @@ export function createCalCredentialsAuth(config: AuthConfig) {
                   throw APIError.from("FORBIDDEN", { code: "FORBIDDEN", message: "forbidden" });
                 throw error;
               }
-              const renewed = await sessions.renew(ctx, {
+              const result = await sessions.renewChecked(ctx, {
                 ...snapshot,
                 sessionTimeout: (await getCalSessionSettings(stored.claims.id)).sessionTimeout,
+                expectedUpdatedAt: stored.session.updatedAt,
               });
-              return ctx.json(renewed ? browserSession(renewed.claims, renewed.profile) : null);
+              if (result.status === "invalid") {
+                if (ctx.getCookie(ctx.context.authCookies.sessionToken.name)) deleteSessionCookie(ctx);
+                return ctx.json(null);
+              }
+              return ctx.json(browserSession(result.session.claims, result.session.profile));
             }
           ),
           calUpdateSession: createAuthEndpoint(
@@ -188,21 +193,31 @@ export function createCalCredentialsAuth(config: AuthConfig) {
               const stored = await sessions.read(ctx);
               if (!stored)
                 throw APIError.from("UNAUTHORIZED", { code: "UNAUTHORIZED", message: "unauthorized" });
-              let snapshot: Awaited<ReturnType<typeof refreshCalSession>>;
-              try {
-                snapshot = await updateCalSession(stored, ctx.body?.data ?? {});
-              } catch (error) {
-                if (error instanceof ErrorWithCode && error.code === CalErrorCode.Forbidden)
-                  throw APIError.from("FORBIDDEN", { code: "FORBIDDEN", message: "forbidden" });
-                throw error;
+              const data = ctx.body?.data ?? {};
+              let current = stored;
+              for (let attempt = 0; attempt < 2; attempt++) {
+                let snapshot: Awaited<ReturnType<typeof refreshCalSession>>;
+                try {
+                  snapshot = await updateCalSession(current, data);
+                } catch (error) {
+                  if (error instanceof ErrorWithCode && error.code === CalErrorCode.Forbidden)
+                    throw APIError.from("FORBIDDEN", { code: "FORBIDDEN", message: "forbidden" });
+                  throw error;
+                }
+                const result = await sessions.renewChecked(ctx, {
+                  ...snapshot,
+                  sessionTimeout: (await getCalSessionSettings(current.claims.id)).sessionTimeout,
+                  expectedUpdatedAt: current.session.updatedAt,
+                });
+                if (result.status === "updated") {
+                  return ctx.json(browserSession(result.session.claims, result.session.profile));
+                }
+                if (result.status === "invalid") {
+                  throw APIError.from("UNAUTHORIZED", { code: "UNAUTHORIZED", message: "unauthorized" });
+                }
+                current = result.session;
               }
-              const renewed = await sessions.renew(ctx, {
-                ...snapshot,
-                sessionTimeout: (await getCalSessionSettings(stored.claims.id)).sessionTimeout,
-              });
-              if (!renewed)
-                throw APIError.from("UNAUTHORIZED", { code: "UNAUTHORIZED", message: "unauthorized" });
-              return ctx.json(browserSession(renewed.claims, renewed.profile));
+              throw APIError.from("CONFLICT", { code: "CONFLICT", message: "session-update-conflict" });
             }
           ),
           calServerSession: createAuthEndpoint.serverOnly(

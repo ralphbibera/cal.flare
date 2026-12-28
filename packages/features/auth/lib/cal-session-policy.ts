@@ -31,11 +31,23 @@ export async function getCalSessionSettings(userId: number) {
   };
 }
 
+async function assertUserUnlocked(userId: number) {
+  const owner = await prisma.user.findFirst({
+    // Explicit locked filter bypasses excludeLockedUsersExtension so locked accounts throw instead of disappearing.
+    where: { id: userId, OR: [{ locked: true }, { locked: false }] },
+    select: { locked: true },
+  });
+  if (owner?.locked) {
+    throw new ErrorWithCode(ErrorCode.Forbidden, "User account is locked");
+  }
+}
+
 export async function updateCalSession(
   snapshot: CalSessionSnapshot,
   update: z.infer<typeof calSessionUpdateSchema>
 ) {
   const { claims, profile } = snapshot;
+  await assertUserUnlocked(claims.id);
   const nextProfile = {
     profileId: update.profileId ?? profile.profileId ?? null,
     upId: update.upId ?? profile.upId ?? null,
@@ -75,9 +87,10 @@ export async function updateCalSession(
 export async function refreshCalSession(snapshot: CalSessionSnapshot): Promise<CalSessionSnapshot> {
   const { claims } = snapshot;
   const user = await prisma.user.findFirst({
-    where: { email: claims.email },
+    where: { email: claims.email, OR: [{ locked: true }, { locked: false }] },
     select: {
       id: true,
+      locked: true,
       username: true,
       avatarUrl: true,
       name: true,
@@ -100,10 +113,16 @@ export async function refreshCalSession(snapshot: CalSessionSnapshot): Promise<C
       },
     },
   });
-  if (!user) return snapshot;
+  if (!user) {
+    await assertUserUnlocked(claims.id);
+    return snapshot;
+  }
   // SECURITY CORRECTION: mutable browser email cannot select another principal's profile or team claims.
   if (user.id !== claims.id) {
     throw new ErrorWithCode(ErrorCode.Forbidden, "Session email resolves to another Cal identity");
+  }
+  if (user.locked) {
+    throw new ErrorWithCode(ErrorCode.Forbidden, "User account is locked");
   }
   const profiles = await ProfileRepository.findAllProfilesForUserIncludingMovedUser(user);
   const selected = ENABLE_PROFILE_SWITCHER && snapshot.profile.upId ? snapshot.profile : profiles[0];
