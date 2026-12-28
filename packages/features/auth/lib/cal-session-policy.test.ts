@@ -151,4 +151,19 @@ describe("Cal session ownership (synthetic ORM, not application login acceptance
     expect(JSON.stringify(server)).not.toMatch(/password|twoFactorSecret|backupCodes|credential/);
     expect(await projectCalServerSession({ ...state.snapshot, expiresAt: new Date(0) })).toBeNull();
   });
+
+  it("rejects refreshCalSession and updateCalSession for locked users", async () => {
+    await prismock.user.update({ where: { id: state.owner.id }, data: { locked: true } });
+
+    await expect(refreshCalSession(state.snapshot)).rejects.toMatchObject({ code: "forbidden_error" });
+    await expect(
+      refreshCalSession({
+        ...state.snapshot,
+        claims: { ...state.snapshot.claims, email: "stale@calflare.test" },
+      })
+    ).rejects.toMatchObject({ code: "forbidden_error" });
+    await expect(updateCalSession(state.snapshot, { name: "Blocked" })).rejects.toMatchObject({
+      code: "forbidden_error",
+    });
+  });
 });
