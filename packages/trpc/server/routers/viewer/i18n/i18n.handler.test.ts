@@ -56,14 +56,26 @@ describe("i18n handler", () => {
     expect(instance.t("welcome", { ns: "vital" })).toBe("welcome");
   });
 
-  it("isolates concurrent SSR resource mutations", async () => {
-    const input = { locale: "de", CalComVersion: "1.0" };
-    const [first, second] = await Promise.all([i18nHandler({ input }), i18nHandler({ input })]);
-    first.i18n._nextI18Next.initialI18nStore.de.common.welcome = "changed";
-    first.i18n._nextI18Next.userConfig.i18n.locales.push("changed");
-    first.i18n._nextI18Next.ns.push("changed");
-    expect(second.i18n._nextI18Next.initialI18nStore.de.common.welcome).toBe("Willkommen");
-    const next = await i18nHandler({ input });
-    expect(next).toEqual(second);
+  it("isolates concurrent SSR config and keeps cached dictionaries frozen", async () => {
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const input = { locale: "de", CalComVersion: "1.0" };
+      const [first, second] = await Promise.all([i18nHandler({ input }), i18nHandler({ input })]);
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(first.i18n._nextI18Next.initialI18nStore.de.common).toBe(
+        second.i18n._nextI18Next.initialI18nStore.de.common
+      );
+      expect(Object.isFrozen(first.i18n._nextI18Next.initialI18nStore.de.common)).toBe(true);
+      expect(() => {
+        first.i18n._nextI18Next.initialI18nStore.de.common.welcome = "changed";
+      }).toThrow(TypeError);
+      first.i18n._nextI18Next.userConfig.i18n.locales.push("changed");
+      first.i18n._nextI18Next.ns.push("changed");
+      expect(second.i18n._nextI18Next.initialI18nStore.de.common.welcome).toBe("Willkommen");
+      const next = await i18nHandler({ input });
+      expect(next).toEqual(second);
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 });

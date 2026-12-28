@@ -9,6 +9,7 @@
 
 import process from "node:process";
 import type { ParsedUrlQuery } from "node:querystring";
+import { authClient } from "@calcom/features/auth/client/auth-client";
 import { FeatureProvider } from "@calcom/features/flags/context/provider";
 import type { SSRConfig } from "@calcom/i18n/ssr";
 import { useFlags } from "@calcom/web/modules/feature-flags/hooks/useFlags";
@@ -19,12 +20,21 @@ import type { WithLocaleProps } from "@lib/withLocale";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { createInstance, dir } from "i18next";
 import type { AppProps as NextAppProps } from "next/app";
-import { authClient } from "@calcom/features/auth/client/auth-client";
 import { ThemeProvider } from "next-themes";
 import { NuqsAdapter } from "nuqs/adapters/next/pages";
 import type { JSX, PropsWithChildren, ReactNode } from "react";
 import { useEffect, useMemo } from "react";
 import { I18nextProvider } from "react-i18next";
+
+function cloneStoreShell(
+  store: SSRConfig["_nextI18Next"]["initialI18nStore"]
+): SSRConfig["_nextI18Next"]["initialI18nStore"] {
+  const cloned: SSRConfig["_nextI18Next"]["initialI18nStore"] = {};
+  for (const [language, namespaces] of Object.entries(store)) {
+    cloned[language] = { ...namespaces };
+  }
+  return cloned;
+}
 
 export function I18nextAdapter({
   pageProps,
@@ -42,7 +52,9 @@ export function I18nextAdapter({
       lng: data.initialLocale,
       ns: data.ns,
       defaultNS: "common",
-      resources: structuredClone(data.initialI18nStore),
+      // Clone only the locale/namespace container so bundle replacements stay root-local
+      // while sharing the deeply frozen translation dictionaries without structuredClone.
+      resources: cloneStoreShell(data.initialI18nStore),
       initImmediate: false,
       load: "currentOnly",
       interpolation: { escapeValue: false },
