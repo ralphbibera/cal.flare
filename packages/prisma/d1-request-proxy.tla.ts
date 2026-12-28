@@ -96,6 +96,22 @@ const lookupOrAllocateClient = (scope: ActiveScope): AllocatedClient => {
   return created;
 };
 
+/**
+ * Mirrors the proxy trap dispatch in `packages/prisma/index.ts`:
+ * `"then"` short-circuits before `getRequestClient()`; all other accesses read `alsStore`
+ * and throw when no request scope is active.
+ */
+const dispatchProxyTrap = (property: "then" | "query"): AllocatedClient | null => {
+  if (property === "then") {
+    return null;
+  }
+  if (alsStore === null) {
+    outOfScopeThrows += 1;
+    return null;
+  }
+  return lookupOrAllocateClient(alsStore);
+};
+
 /** Action: evaluate `packages/prisma/index.ts` at Worker startup (creates empty `{}` proxy target). */
 export const evaluateModule = (): void => {
   if (moduleLoaded) return;
@@ -122,9 +138,10 @@ export const enterRequest = (req: WorkerRequest, db: DbBinding): void => {
   alsStore = { runner: req, scopeId: nextScopeId, db };
 };
 
-/** Action: nested `withD1Database` with the same binding reuses the existing `D1RequestScope`. */
-export const enterNestedSameDb = (): void => {
+/** Action: nested `withD1Database` checks `current.database === env.DB` and reuses the outer scope when matching. */
+export const enterNestedSameDb = (db: DbBinding): void => {
   if (!moduleLoaded || alsStore === null || nestedReentryChecked) return;
+  if (alsStore.db !== db) return;
   const req = alsStore.runner;
   const state = requests[req];
   if (state.phase !== "active" || state.nestedSameDb) return;
@@ -180,10 +197,11 @@ export const resumeRequest = (req: WorkerRequest): void => {
   alsStore = { runner: req, scopeId: state.scopeId, db: state.db };
 };
 
-/** Action: Promise/thenable check (`"then"`) is safe both in-scope and out-of-scope and never allocates. */
+/** Action: Promise/thenable check (`"then"`) goes through `dispatchProxyTrap("then")` and never allocates. */
 export const accessThenable = (): void => {
   if (!moduleLoaded || thenChecked) return;
   const before = totalAllocations;
+  dispatchProxyTrap("then");
   thenChecked = true;
   thenAllocations += totalAllocations - before;
 };
@@ -194,7 +212,8 @@ export const accessProxyInScope = (): void => {
 
   const state = requests[alsStore.runner];
   if (state.proxyAccesses >= MAX_ACCESSES_PER_REQUEST) return;
-  const client = lookupOrAllocateClient(alsStore);
+  const client = dispatchProxyTrap("query");
+  if (client === null) return;
   requests = {
     ...requests,
     [alsStore.runner]: {
@@ -230,10 +249,8 @@ export const accessProxyOutOfScope = (): void => {
   if (outOfScopeThrows >= MAX_OUT_OF_SCOPE_CHECKS) return;
 
   const before = totalAllocations;
-  // Mirrors `getD1RequestScope()` reading `scope.getStore()` and throwing when undefined.
-  if (alsStore === null) {
-    outOfScopeThrows += 1;
-  } else {
+  const client = dispatchProxyTrap("query");
+  if (client !== null) {
     outOfScopeSilentReuse = true;
   }
   outOfScopeAllocations += totalAllocations - before;

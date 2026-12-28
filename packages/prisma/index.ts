@@ -86,7 +86,11 @@ export const customPrisma = (options?: Prisma.PrismaClientOptions) => {
       return Reflect.deleteProperty(getRequestClient(), property);
     },
     defineProperty(_target, property, descriptor) {
-      return Reflect.defineProperty(getRequestClient(), property, descriptor);
+      const client = getRequestClient();
+      // Empty target cannot satisfy JS Proxy invariants for non-configurable fields;
+      // reject before mutating the request client so Reflect.defineProperty returns false cleanly.
+      if (descriptor.configurable === false) return false;
+      return Reflect.defineProperty(client, property, descriptor);
     },
   });
 };

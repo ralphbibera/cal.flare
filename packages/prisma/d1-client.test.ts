@@ -175,6 +175,17 @@ describe("request-bound Prisma D1 client", () => {
       expect(Reflect.get(prisma, marker)).toBe("req-0");
       expect(Reflect.deleteProperty(prisma, marker)).toBe(true);
       expect(Reflect.get(prisma, marker)).toBeUndefined();
+
+      // Non-configurable descriptors must be rejected without mutating the active request client.
+      const nonConfigurableMarker = Symbol("non-configurable-marker");
+      expect(
+        Reflect.defineProperty(prisma, nonConfigurableMarker, { value: "blocked", configurable: false })
+      ).toBe(false);
+      expect(Reflect.has(prisma, nonConfigurableMarker)).toBe(false);
+      expect(() =>
+        Object.defineProperty(prisma, nonConfigurableMarker, { value: "blocked", configurable: false })
+      ).toThrow(TypeError);
+      expect(Reflect.has(prisma, nonConfigurableMarker)).toBe(false);
     }, 0);
 
     const isolatedMarker = Symbol("isolated-marker");
