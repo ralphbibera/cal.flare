@@ -211,7 +211,7 @@
     "ts-node": "10.9.2",
     "turbo": "2.10.10",
     "typescript": "5.9.3",
-    "vite": "8.3.5",
+    "vite": "8.3.8",
     "vite-css-modules": "1.16.1",
     "@types/fresh": "0.5.3",
     "@types/range-parser": "1.2.4"
