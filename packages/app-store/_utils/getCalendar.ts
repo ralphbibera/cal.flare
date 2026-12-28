@@ -9,7 +9,6 @@ import { isTelemetryEnabled } from "@calcom/lib/sentryWrapper";
 import { prisma } from "@calcom/prisma";
 import type { Calendar, CalendarFetchMode } from "@calcom/types/Calendar";
 import type { CredentialForCalendarService } from "@calcom/types/Credential";
-
 import { CalendarServiceMap } from "../calendar.services.generated";
 
 const log = logger.getSubLogger({ prefix: ["CalendarManager"] });
@@ -28,15 +27,20 @@ export const getCalendar = async (
     calendarType = calendarType.split("_crm")[0];
   }
 
-  const calendarAppImportFn =
+  const loadCalendarApp =
     CalendarServiceMap[calendarType.split("_").join("") as keyof typeof CalendarServiceMap];
 
-  if (!calendarAppImportFn) {
+  if (typeof loadCalendarApp !== "function") {
     log.warn(`calendar of type ${calendarType} is not implemented`);
     return null;
   }
 
-  const calendarApp = await calendarAppImportFn;
+  const calendarApp = await loadCalendarApp();
+
+  if (!calendarApp) {
+    log.warn(`calendar of type ${calendarType} is not implemented`);
+    return null;
+  }
 
   const createCalendarService = calendarApp.default;
 
