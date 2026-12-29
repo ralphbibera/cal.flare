@@ -1,3 +1,4 @@
+import process from "node:process";
 import type { TFunction } from "i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -46,7 +47,10 @@ describe("lazy app-store provider maps", () => {
       const map = mod[exportName];
       const entries = Object.entries(map);
 
-      expect(entries.length).toBeGreaterThan(0);
+      // AnalyticsServiceMap intentionally exports `{}` when NEXT_PUBLIC_IS_E2E === "1".
+      if (!(exportName === "AnalyticsServiceMap" && process.env.NEXT_PUBLIC_IS_E2E === "1")) {
+        expect(entries.length).toBeGreaterThan(0);
+      }
       for (const [, value] of entries) {
         expect(typeof value).toBe("function");
         expect(value).not.toBeInstanceOf(Promise);
