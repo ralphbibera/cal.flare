@@ -7,17 +7,20 @@ import { ErrorWithCode } from "@calcom/lib/errors";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleNoShowFee } from "./handleNoShowFee";
 
-vi.mock("@calcom/app-store/payment.services.generated", () => ({
-  PaymentServiceMap: {
-    stripepayment: Promise.resolve({
-      BuildPaymentService: vi.fn().mockImplementation(function () {
-        return {
-          chargeCard: vi.fn(),
-        };
-      }),
+vi.mock("@calcom/app-store/payment.services.generated", () => {
+  const stripePaymentModule = {
+    BuildPaymentService: vi.fn().mockImplementation(function () {
+      return {
+        chargeCard: vi.fn(),
+      };
     }),
-  },
-}));
+  };
+  return {
+    PaymentServiceMap: {
+      stripepayment: () => Promise.resolve(stripePaymentModule),
+    },
+  };
+});
 
 vi.mock("@calcom/emails/billing-email-service", () => ({
   sendNoShowFeeChargedEmail: vi.fn(),
@@ -48,7 +51,7 @@ describe("handleNoShowFee", () => {
       chargeCard: vi.fn(),
     };
 
-    const paymentServiceModule = await PaymentServiceMap.stripepayment;
+    const paymentServiceModule = await PaymentServiceMap.stripepayment();
     vi.mocked(paymentServiceModule.BuildPaymentService).mockImplementation(function () {
       return mockPaymentService;
     });
@@ -262,10 +265,29 @@ describe("handleNoShowFee", () => {
       ).rejects.toThrow("Payment app not implemented");
     });
 
+    it("should reject inherited Object.prototype keys as unimplemented payment apps", async () => {
+      for (const protoKey of ["hasOwnProperty", "valueOf", "toString"]) {
+        vi.mocked(CredentialRepository.findPaymentCredentialByAppIdAndUserIdOrTeamId).mockResolvedValueOnce({
+          ...mockCredential,
+          app: {
+            ...mockCredential.app,
+            dirName: protoKey,
+          },
+        });
+
+        await expect(
+          handleNoShowFee({
+            booking: mockBooking,
+            payment: { ...mockPayment, appId: protoKey },
+          })
+        ).rejects.toThrow("Payment app not implemented");
+      }
+    });
+
     it("should throw error when payment service is not found", async () => {
       const originalStripepayment = PaymentServiceMap.stripepayment;
       // @ts-expect-error - Mocking for test
-      PaymentServiceMap.stripepayment = Promise.resolve({});
+      PaymentServiceMap.stripepayment = () => Promise.resolve({});
 
       vi.mocked(CredentialRepository.findPaymentCredentialByAppIdAndUserIdOrTeamId).mockResolvedValue(
         mockCredential

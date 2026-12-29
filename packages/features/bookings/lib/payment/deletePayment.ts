@@ -1,5 +1,5 @@
 import { PaymentServiceMap } from "@calcom/app-store/payment.services.generated";
-import type { Payment, Prisma, AppCategories } from "@calcom/prisma/client";
+import type { AppCategories, Payment, Prisma } from "@calcom/prisma/client";
 import type { IAbstractPaymentService } from "@calcom/types/PaymentService";
 
 const deletePayment = async (
@@ -14,13 +14,17 @@ const deletePayment = async (
   }
 ): Promise<boolean> => {
   const key = paymentAppCredentials?.app?.dirName;
-  const paymentAppImportFn = PaymentServiceMap[key as keyof typeof PaymentServiceMap];
-  if (!paymentAppImportFn) {
+  // Reject inherited Object.prototype keys so they never invoke as thunks.
+  const loadPaymentApp =
+    key && Object.hasOwn(PaymentServiceMap, key)
+      ? PaymentServiceMap[key as keyof typeof PaymentServiceMap]
+      : undefined;
+  if (typeof loadPaymentApp !== "function") {
     console.warn(`payment app not implemented for key: ${key}`);
     return false;
   }
 
-  const paymentAppModule = await paymentAppImportFn;
+  const paymentAppModule = await loadPaymentApp();
   if (!paymentAppModule?.BuildPaymentService) {
     console.warn(`payment App service not found for key: ${key}`);
     return false;

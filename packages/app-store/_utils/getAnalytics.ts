@@ -1,7 +1,6 @@
 import logger from "@calcom/lib/logger";
 import type { AnalyticsService } from "@calcom/types/AnalyticsService";
 import type { CredentialPayload } from "@calcom/types/Credential";
-
 import { AnalyticsServiceMap } from "../analytics.services.generated";
 
 const log = logger.getSubLogger({ prefix: ["AnalyticsManager"] });
@@ -16,14 +15,22 @@ export const getAnalyticsService = async ({
 
   const analyticsName = analyticsType.split("_")[0];
 
-  const analyticsAppImportFn = AnalyticsServiceMap[analyticsName as keyof typeof AnalyticsServiceMap];
+  // Reject inherited Object.prototype keys so they never invoke as thunks.
+  const loadAnalyticsApp = Object.hasOwn(AnalyticsServiceMap, analyticsName)
+    ? AnalyticsServiceMap[analyticsName as keyof typeof AnalyticsServiceMap]
+    : undefined;
 
-  if (!analyticsAppImportFn) {
+  if (typeof loadAnalyticsApp !== "function") {
     log.warn(`analytics app not implemented`);
     return null;
   }
 
-  const analyticsApp = await analyticsAppImportFn;
+  const analyticsApp = await loadAnalyticsApp();
+
+  if (!analyticsApp) {
+    log.warn(`analytics app not implemented`);
+    return null;
+  }
 
   const createAnalyticsService = analyticsApp.default;
 
