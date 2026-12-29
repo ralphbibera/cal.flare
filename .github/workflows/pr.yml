@@ -320,6 +320,12 @@ jobs:
     uses: ./.github/workflows/security-audit.yml
     secrets: inherit
 
+  tla:
+    name: Formal Verification (tla-ts)
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.has-files-requiring-all-checks == 'true' }}
+    uses: ./.github/workflows/tla.yml
+
   check-prisma-migrations:
     name: Check Prisma Migrations
     needs: [prepare]
@@ -398,6 +404,7 @@ jobs:
         unit-test,
         api-v2-unit-test,
         security-audit,
+        tla,
         check-prisma-migrations,
         integration-test,
         build,
@@ -436,6 +443,7 @@ jobs:
             needs.unit-test.result != 'success' ||
             needs.api-v2-unit-test.result != 'success' ||
             needs.security-audit.result != 'success' ||
+            needs.tla.result != 'success' ||
             (needs.prepare.outputs.has-prisma-changes == 'true' && needs.check-prisma-migrations.result != 'success') ||
             (needs.prepare.outputs.run-e2e == 'true' && (
               needs.build.result != 'success' ||
