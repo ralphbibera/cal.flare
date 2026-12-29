@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const GENERATED_MAPS = [
@@ -157,7 +158,7 @@ describe("lazy app-store provider maps", () => {
               name: "Organizer",
               email: "organizer@example.com",
               timeZone: "UTC",
-              language: { translate: (key: string) => key, locale: "en" },
+              language: { translate: ((key: string) => key) as unknown as TFunction, locale: "en" },
             },
             attendees: [],
           },
