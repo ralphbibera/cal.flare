@@ -140,12 +140,16 @@ export const handleNoShowFee = async ({
   }
 
   const key = paymentCredential?.app?.dirName;
-  const paymentAppImportFn = PaymentServiceMap[key as keyof typeof PaymentServiceMap];
-  if (!paymentAppImportFn) {
+  // Reject inherited Object.prototype keys so they never invoke as thunks.
+  const loadPaymentApp =
+    key && Object.hasOwn(PaymentServiceMap, key)
+      ? PaymentServiceMap[key as keyof typeof PaymentServiceMap]
+      : undefined;
+  if (typeof loadPaymentApp !== "function") {
     log.error(`Payment app ${key} not implemented`);
     throw new Error("Payment app not implemented");
   }
-  const paymentApp = await paymentAppImportFn;
+  const paymentApp = await loadPaymentApp();
   if (!paymentApp?.BuildPaymentService) {
     log.error(`Payment service not found for app ${key}`);
     throw new Error("Payment service not found");

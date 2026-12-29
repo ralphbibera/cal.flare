@@ -415,6 +415,7 @@ function generateFiles() {
         importName: "default",
       },
       lazyImport: true,
+      lazyThunk: true,
     },
     (app: App) => {
       const hasAnalyticsService = fs.existsSync(
@@ -452,6 +453,7 @@ function generateFiles() {
         importName: "PaymentService",
       },
       lazyImport: true,
+      lazyThunk: true,
     },
     (app: App) => {
       const hasPaymentService = fs.existsSync(path.join(APP_STORE_PATH, app.path, "lib/PaymentService.ts"));

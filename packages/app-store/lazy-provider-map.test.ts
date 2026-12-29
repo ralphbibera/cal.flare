@@ -1,3 +1,5 @@
+import process from "node:process";
+import type { TFunction } from "i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const GENERATED_MAPS = [
@@ -21,6 +23,16 @@ const GENERATED_MAPS = [
     modulePath: "@calcom/app-store/video.adapters.generated",
     exportName: "VideoApiAdapterMap",
   },
+  {
+    name: "PaymentServiceMap",
+    modulePath: "@calcom/app-store/payment.services.generated",
+    exportName: "PaymentServiceMap",
+  },
+  {
+    name: "AnalyticsServiceMap",
+    modulePath: "@calcom/app-store/analytics.services.generated",
+    exportName: "AnalyticsServiceMap",
+  },
 ] as const;
 
 describe("lazy app-store provider maps", () => {
@@ -35,7 +47,10 @@ describe("lazy app-store provider maps", () => {
       const map = mod[exportName];
       const entries = Object.entries(map);
 
-      expect(entries.length).toBeGreaterThan(0);
+      // AnalyticsServiceMap intentionally exports `{}` when NEXT_PUBLIC_IS_E2E === "1".
+      if (!(exportName === "AnalyticsServiceMap" && process.env.NEXT_PUBLIC_IS_E2E === "1")) {
+        expect(entries.length).toBeGreaterThan(0);
+      }
       for (const [, value] of entries) {
         expect(typeof value).toBe("function");
         expect(value).not.toBeInstanceOf(Promise);
@@ -93,10 +108,14 @@ describe("lazy app-store provider maps", () => {
     expect(unrequestedEvaluated).not.toHaveBeenCalled();
   });
 
-  it("ignores inherited Object.prototype keys in getCrm, getCalendar, and getVideoAdapters", async () => {
+  it("ignores inherited Object.prototype keys in getCrm, getCalendar, getVideoAdapters, getAnalyticsService, and payment helpers", async () => {
     const { getCrm } = await import("./_utils/getCrm");
     const { getCalendar } = await import("./_utils/getCalendar");
     const { getVideoAdapters } = await import("./getVideoAdapters");
+    const { getAnalyticsService } = await import("./_utils/getAnalytics");
+    const { handlePayment } = await import("@calcom/features/bookings/lib/handlePayment");
+    const { handlePaymentRefund } = await import("@calcom/features/bookings/lib/payment/handlePaymentRefund");
+    const { deletePayment } = await import("@calcom/features/bookings/lib/payment/deletePayment");
 
     for (const protoKey of ["hasOwnProperty", "valueOf", "toString"]) {
       const credential = {
@@ -120,6 +139,48 @@ describe("lazy app-store provider maps", () => {
         })
       ).toBeNull();
       expect(await getVideoAdapters([{ ...credential, type: `${protoKey}_video` }])).toEqual([]);
+      expect(
+        await getAnalyticsService({ credential: { ...credential, type: `${protoKey}_analytics` } })
+      ).toBeNull();
+
+      const paymentAppCredentials = {
+        key: {},
+        appId: protoKey as "stripe",
+        app: {
+          dirName: protoKey,
+          categories: ["payment" as const],
+        },
+      };
+      expect(
+        await handlePayment({
+          evt: {
+            type: "test",
+            title: "Test",
+            startTime: "2025-03-12T10:00:00Z",
+            endTime: "2025-03-12T11:00:00Z",
+            organizer: {
+              name: "Organizer",
+              email: "organizer@example.com",
+              timeZone: "UTC",
+              language: { translate: ((key: string) => key) as unknown as TFunction, locale: "en" },
+            },
+            attendees: [],
+          },
+          selectedEventType: { title: "Test", metadata: {} },
+          paymentAppCredentials,
+          booking: {
+            id: 1,
+            userId: 1,
+            startTime: { toISOString: () => "2025-03-12T10:00:00Z" },
+            uid: "uid",
+            user: null,
+          },
+          bookerName: "Booker",
+          bookerEmail: "booker@example.com",
+        })
+      ).toBeNull();
+      expect(await handlePaymentRefund(1, paymentAppCredentials)).toBe(false);
+      expect(await deletePayment(1, paymentAppCredentials)).toBe(false);
     }
   });
 
